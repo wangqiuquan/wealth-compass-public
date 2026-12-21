@@ -1,0 +1,52 @@
+name: Daily Wealth Compass Update
+
+on:
+  schedule:
+    # 北京时间 08:00 (UTC 00:00, 美股收盘后) 与 17:30 (UTC 09:30, A/港股收盘后)
+    - cron: "0 0 * * *"
+    - cron: "30 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "wealth-compass-update"
+  cancel-in-progress: false
+
+jobs:
+  update-all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: scripts/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Update global markets & dual thermometers
+        run: python scripts/update_global.py
+
+      - name: Update multi-platform finance news & translate
+        run: python scripts/update_news.py
+
+      - name: Commit updated snapshots if changed
+        run: |
+          if git diff --quiet public/data/global-snapshot.json public/data/news-snapshot.json; then
+            echo "Snapshots unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/global-snapshot.json public/data/news-snapshot.json
+          DATE_STR=$(python -c "import json; print(json.load(open('public/data/global-snapshot.json'))['meta']['latest_date'])")
+          git commit -m "data: update wealth compass snapshots (${DATE_STR})"
+          git push

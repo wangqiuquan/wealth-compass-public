@@ -1,0 +1,47 @@
+{
+  "topics": [
+    { "id": "beginner", "label": "小白防坑", "color": "#0f766e" },
+    { "id": "macro", "label": "全球宏观", "color": "#0369a1" },
+    { "id": "index_dca", "label": "指数定投", "color": "#15803d" },
+    { "id": "companies", "label": "公司财报", "color": "#b45309" },
+    { "id": "wealth", "label": "财富思维", "color": "#7c3aed" },
+    { "id": "tech_ai", "label": "科技与AI", "color": "#be185d" }
+  ],
+  "youtube_channels": [
+    { "id": "yt_xiaolin", "name": "小Lin说", "channel_id": "UCv-GQVqVCRipu1gUiN8yKIQ", "lang": "zh", "topic_hint": "macro", "weight": 0.96, "desc": "全球财经故事与宏观大事件科普，风趣易懂" },
+    { "id": "yt_sv101", "name": "硅谷101", "channel_id": "UCd5AYYgeVHSO8eafpnkix6A", "lang": "zh", "topic_hint": "tech_ai", "weight": 0.95, "desc": "深度拆解全球科技、AI 与商业趋势" },
+    { "id": "yt_moneyxyz", "name": "MoneyXYZ", "channel_id": "UCh4QrR5V6reIojGpRqkTbYw", "lang": "zh", "topic_hint": "wealth", "weight": 0.88, "desc": "通俗讲解投资思维、指数与美股公司" },
+    { "id": "yt_nana", "name": "NaNa说美股", "channel_id": "UCFhJ8ZFg9W4kLwFTBBNIjOw", "lang": "zh", "topic_hint": "macro", "weight": 0.84, "desc": "每日美股盘面与财报速览" },
+    { "id": "yt_benfelix", "name": "Ben Felix", "channel_id": "UCDXTQ8nWmx_EhZ2v-kp7QxA", "lang": "en", "topic_hint": "index_dca", "weight": 0.97, "desc": "基于金融学术实证的指数投资与理财常识" },
+    { "id": "yt_plainbagel", "name": "The Plain Bagel", "channel_id": "UCFCEuCsyWP0YkP3CZ3Mr01Q", "lang": "en", "topic_hint": "beginner", "weight": 0.95, "desc": "CFA 主理，最适合新手防骗与打基础" },
+    { "id": "yt_pboyle", "name": "Patrick Boyle", "channel_id": "UCASM0cgfkJxQ1ICmRilfHLw", "lang": "en", "topic_hint": "macro", "weight": 0.93, "desc": "前对冲基金经理，幽默解读金融大事件" },
+    { "id": "yt_swedish", "name": "The Swedish Investor", "channel_id": "UCAeAB8ABXGoGMbXuYPmiu2A", "lang": "en", "topic_hint": "companies", "weight": 0.91, "desc": "用动画总结经典价值投资书籍与巴菲特理念" },
+    { "id": "yt_newmoney", "name": "New Money", "channel_id": "UCvSXMi2LebwJEM1s4bz5IBA", "lang": "en", "topic_hint": "companies", "weight": 0.89, "desc": "价值投资案例与全球商业巨头剖析" },
+    { "id": "yt_howmoneyworks", "name": "How Money Works", "channel_id": "UCkCGANrihzExmu9QiqZpPlQ", "lang": "en", "topic_hint": "wealth", "weight": 0.90, "desc": "解析个人理财、消费心理与宏观经济现象" }
+  ],
+  "xueqiu_feeds": [
+    { "id": "xq_hots", "name": "雪球热帖", "url": "https://rsshub.ktachibana.party/xueqiu/hots", "topic_hint": "companies", "weight": 0.83 },
+    { "id": "xq_today", "name": "雪球今日话题", "url": "https://rsshub.ktachibana.party/xueqiu/today", "topic_hint": "macro", "weight": 0.86 }
+  ],
+  "default_rsshub_instances": [
+    "https://rsshub.ktachibana.party"
+  ],
+  "x_handles": [
+    { "handle": "naval", "author": "Naval Ravikant", "topic_hint": "wealth", "weight": 0.96 },
+    { "handle": "morganhousel", "author": "Morgan Housel", "topic_hint": "beginner", "weight": 0.97 },
+    { "handle": "paulg", "author": "Paul Graham", "topic_hint": "wealth", "weight": 0.94 },
+    { "handle": "dotey", "author": "宝玉 (@dotey)", "topic_hint": "tech_ai", "weight": 0.90 },
+    { "handle": "SahilBloom", "author": "Sahil Bloom", "topic_hint": "wealth", "weight": 0.86 }
+  ],
+  "rss_feeds": [
+    { "id": "awocs", "name": "A Wealth of Common Sense", "author": "Ben Carlson", "url": "https://awealthofcommonsense.com/feed/", "topic_hint": "index_dca", "weight": 0.95 },
+    { "id": "ofdollars", "name": "Of Dollars And Data", "author": "Nick Maggiulli", "url": "https://ofdollarsanddata.com/feed/", "topic_hint": "index_dca", "weight": 0.94 },
+    { "id": "oaktree", "name": "橡树资本备忘录", "author": "Howard Marks", "url": "https://www.oaktreecapital.com/insights/memo/rss", "topic_hint": "macro", "weight": 0.98 },
+    { "id": "fs_blog", "name": "Farnam Street", "author": "Shane Parrish", "url": "https://fs.blog/feed/", "topic_hint": "wealth", "weight": 0.94 },
+    { "id": "paulgraham", "name": "Paul Graham Essays", "author": "Paul Graham", "url": "http://www.aaronsw.com/2002/feeds/pgessays.rss", "topic_hint": "wealth", "weight": 0.95 },
+    { "id": "naval_blog", "name": "Naval Blog", "author": "Naval Ravikant", "url": "https://nav.al/feed", "topic_hint": "wealth", "weight": 0.95 },
+    { "id": "simonw", "name": "Simon Willison", "author": "Simon Willison", "url": "https://simonwillison.net/atom/everything/", "topic_hint": "tech_ai", "weight": 0.90 },
+    { "id": "marginalrev", "name": "Marginal Revolution", "author": "Tyler Cowen", "url": "https://feeds.feedburner.com/marginalrevolution/feed", "topic_hint": "macro", "weight": 0.89 }
+  ],
+  "wallstreetcn_url": "https://api-one-wscn.awtmt.com/apiv1/search/article?query=%E5%AE%8F%E8%A7%82%20%E7%90%86%E8%B4%A2&cursor=&limit=20&sort=score"
+}

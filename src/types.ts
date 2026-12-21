@@ -1,0 +1,252 @@
+export type Tone = 'cold' | 'cool' | 'neutral' | 'warm' | 'hot';
+export type StockStyle = 'blue_chip' | 'white_horse' | 'hard_tech' | 'hk_unicorn';
+export type IndexGroup = 'broad' | 'dividend_style' | 'sector' | 'hk';
+export type NewsKind = 'video' | 'community' | 'essay' | 'flash';
+export type NewsPlatform = 'youtube' | 'xueqiu' | 'x' | 'blog' | 'wallstreetcn' | 'web';
+export type BookStage = 'mindset' | 'index' | 'value' | 'cycle';
+export type BookStatus = 'none' | 'want' | 'reading' | 'done';
+
+export interface GlobalAsset {
+  id: string;
+  name: string;
+  group: 'cn_hk' | 'us' | 'intl' | 'macro';
+  unit: string;
+  plain_note: string;
+  price: number;
+  change_1d: number;
+  sparkline: number[];
+  date: string;
+}
+
+export interface UsSentiment {
+  score: number;
+  rating_en: string;
+  regime: string;
+  tone: Tone;
+  plain_summary: string;
+  prev_close: number;
+  prev_1w: number;
+  prev_1m: number;
+  date: string;
+  series: { d: string; v: number }[];
+}
+
+export interface ThermometerFactor {
+  id: string;
+  label: string;
+  weight: number;
+  score: number;
+  raw_text: string;
+  desc: string;
+}
+
+export interface Thermometer {
+  temperature: number;
+  regime: string;
+  tone: Tone;
+  guidance: string;
+  factors: ThermometerFactor[];
+}
+
+export interface Treasury {
+  date?: string;
+  cn2y?: number | null;
+  cn5y?: number | null;
+  cn10y?: number | null;
+  cn30y?: number | null;
+  us10y?: number | null;
+}
+
+export interface ErpSummary {
+  date?: string;
+  current: number;
+  pe_300?: number;
+  cn10y?: number;
+  earnings_yield?: number;
+  percentile: number;
+  mean: number;
+  std: number;
+  plus1: number;
+  minus1: number;
+  series: { d: string; erp: number; pe: number; cn10y: number }[];
+}
+
+export interface MarketBreadth {
+  total_stocks: number;
+  up_count: number;
+  down_count: number;
+  flat_count: number;
+  limit_up: number;
+  limit_down: number;
+  turnover_yi: number;
+  median_pe_ttm: number | null;
+  broken_net_count: number;
+  broken_net_ratio: number;
+}
+
+export interface IndexItem {
+  dj: string;
+  code: string;
+  name: string;
+  group: IndexGroup;
+  pe: number | null;
+  pb: number | null;
+  pe_pct: number | null;
+  pb_pct: number | null;
+  dividend_yield: number;
+  roe: number;
+  eva_type: string;
+  date?: string;
+  close?: number;
+  change_1d?: number;
+  change_ytd?: number | null;
+  above_ma20?: boolean | null;
+  above_ma60?: boolean | null;
+  above_ma250?: boolean | null;
+}
+
+export interface StockBands {
+  p20: number;
+  p50: number;
+  p80: number;
+}
+
+export interface StockFinancial {
+  report_date: string;
+  period: string;
+  revenue_yi: number | null;
+  revenue_yoy: number | null;
+  profit_yi: number | null;
+  profit_yoy: number | null;
+  roe: number | null;
+  gross_margin: number | null;
+  net_margin: number | null;
+  debt_ratio: number | null;
+  eps: number | null;
+  bps: number | null;
+}
+
+export interface PlainDiagnosis {
+  valuation_badge: string;
+  valuation_tone: 'low' | 'mid' | 'high' | 'warn';
+  valuation_text: string;
+  profit_badge: string;
+  profit_tone: 'low' | 'mid' | 'high' | 'warn';
+  profit_text: string;
+  growth_badge: string;
+  growth_tone: 'low' | 'mid' | 'high' | 'warn';
+  growth_text: string;
+  safety_badge: string;
+  safety_tone: 'low' | 'mid' | 'high' | 'warn';
+  safety_text: string;
+  action_hint: string;
+}
+
+export interface StockItem {
+  code: string;
+  exch: string;
+  currency?: 'CNY' | 'HKD';
+  name: string;
+  style: StockStyle;
+  sector: string;
+  one_liner?: string;
+  moat?: string;
+  date: string;
+  price: number;
+  change_1d: number;
+  market_cap_yi: number;
+  pe_ttm: number | null;
+  pe_5y_pct: number | null;
+  pb_mrq: number | null;
+  pb_5y_pct: number | null;
+  price_5y_pct?: number | null;
+  price_bands?: StockBands;
+  pe_bands: StockBands;
+  val_series: { d: string; px: number; pe: number | null; pb: number | null }[];
+  financials: StockFinancial[];
+  ann_roe: number | null;
+  tags: string[];
+  ref_score: number;
+  plain_diagnosis?: PlainDiagnosis;
+}
+
+export interface GlobalSnapshot {
+  meta: {
+    generated_at: string;
+    latest_date: string;
+    ashare_trade_date: string;
+    global_asset_count: number;
+    index_count: number;
+    stock_count: number;
+    stock_errors: string[];
+    sources: string[];
+    version: string;
+  };
+  global_assets: GlobalAsset[];
+  us_sentiment: UsSentiment;
+  thermometer: Thermometer;
+  treasury: Treasury;
+  erp: ErpSummary;
+  breadth: MarketBreadth;
+  indices: IndexItem[];
+  stocks: StockItem[];
+}
+
+export interface TopicMeta {
+  id: string;
+  label: string;
+  color: string;
+}
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  title_zh?: string;
+  summary: string;
+  summary_zh?: string;
+  body_excerpt: string;
+  body_excerpt_zh?: string;
+  url: string;
+  author: string;
+  source_name: string;
+  platform: NewsPlatform;
+  kind: NewsKind;
+  topic: string;
+  tags: string[];
+  lang: 'zh' | 'en';
+  thumbnail?: string;
+  published_at: string;
+  published_date: string;
+  quality_score: number;
+  takeaways: string[];
+  takeaways_zh?: string[];
+}
+
+export interface NewsSnapshot {
+  meta: {
+    generated_at: string;
+    latest_date: string;
+    new_this_run: number;
+    translated_this_run: number;
+    version: string;
+  };
+  topics: TopicMeta[];
+  stats: {
+    total_items: number;
+    by_topic: Record<string, number>;
+    by_kind: Record<string, number>;
+    by_platform: Record<string, number>;
+    today_picks: string[];
+    source_health: Record<string, { name: string; status: string; count: number; error?: string }>;
+  };
+  items: NewsItem[];
+}
+
+export interface UserState {
+  readNewsIds: string[];
+  favNewsIds: string[];
+  notesById: Record<string, string>;
+  bookStatus: Record<string, BookStatus>;
+  doneSteps: string[];
+  favStocks: string[];
+}
