@@ -208,7 +208,7 @@ export function OverviewTab({ globalSnap, newsSnap, onOpenNews, onJump, onToast 
               <button type="button" className="hero-pill" onClick={() => onJump('markets')}>
                 <span className="hero-pill-label">股债收益差 ERP</span>
                 <strong className="mono">{(globalSnap.erp.current * 100).toFixed(2)}%</strong>
-                <span className="hero-pill-tag">分位 {globalSnap.erp.percentile.toFixed(0)}%</span>
+                <span className="hero-pill-tag">分位 {Math.round(globalSnap.erp.percentile * 100)}%</span>
               </button>
             </div>
           </div>
