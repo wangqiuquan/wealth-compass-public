@@ -27,21 +27,40 @@
     "https://rsshub.ktachibana.party"
   ],
   "x_handles": [
-    { "handle": "naval", "author": "Naval Ravikant", "topic_hint": "wealth", "weight": 0.96 },
-    { "handle": "morganhousel", "author": "Morgan Housel", "topic_hint": "beginner", "weight": 0.97 },
-    { "handle": "paulg", "author": "Paul Graham", "topic_hint": "wealth", "weight": 0.94 },
-    { "handle": "dotey", "author": "宝玉 (@dotey)", "topic_hint": "tech_ai", "weight": 0.90 },
-    { "handle": "SahilBloom", "author": "Sahil Bloom", "topic_hint": "wealth", "weight": 0.86 }
+    { "handle": "naval", "author": "Naval Ravikant", "topic_hint": "wealth", "weight": 1.0, "lang": "en" },
+    { "handle": "dotey", "author": "宝玉 (@dotey)", "topic_hint": "tech_ai", "weight": 0.95, "lang": "zh" },
+    { "handle": "emollick", "author": "Ethan Mollick", "topic_hint": "tech_ai", "weight": 0.95, "lang": "en" },
+    { "handle": "SahilBloom", "author": "Sahil Bloom", "topic_hint": "wealth", "weight": 0.90, "lang": "en" },
+    { "handle": "paulg", "author": "Paul Graham", "topic_hint": "wealth", "weight": 0.95, "lang": "en" },
+    { "handle": "morganhousel", "author": "Morgan Housel", "topic_hint": "beginner", "weight": 0.97, "lang": "en" },
+    { "handle": "dollarsanddata", "author": "Nick Maggiulli", "topic_hint": "index_dca", "weight": 0.92, "lang": "en" },
+    { "handle": "awealthofcs", "author": "Ben Carlson", "topic_hint": "index_dca", "weight": 0.92, "lang": "en" },
+    { "handle": "benthompson", "author": "Ben Thompson", "topic_hint": "companies", "weight": 0.90, "lang": "en" },
+    { "handle": "karpathy", "author": "Andrej Karpathy", "topic_hint": "tech_ai", "weight": 1.0, "lang": "en" },
+    { "handle": "vista8", "author": "向阳乔木 (@vista8)", "topic_hint": "tech_ai", "weight": 0.90, "lang": "zh" },
+    { "handle": "simonw", "author": "Simon Willison", "topic_hint": "tech_ai", "weight": 0.90, "lang": "en" }
   ],
   "rss_feeds": [
-    { "id": "awocs", "name": "A Wealth of Common Sense", "author": "Ben Carlson", "url": "https://awealthofcommonsense.com/feed/", "topic_hint": "index_dca", "weight": 0.95 },
-    { "id": "ofdollars", "name": "Of Dollars And Data", "author": "Nick Maggiulli", "url": "https://ofdollarsanddata.com/feed/", "topic_hint": "index_dca", "weight": 0.94 },
-    { "id": "oaktree", "name": "橡树资本备忘录", "author": "Howard Marks", "url": "https://www.oaktreecapital.com/insights/memo/rss", "topic_hint": "macro", "weight": 0.98 },
-    { "id": "fs_blog", "name": "Farnam Street", "author": "Shane Parrish", "url": "https://fs.blog/feed/", "topic_hint": "wealth", "weight": 0.94 },
-    { "id": "paulgraham", "name": "Paul Graham Essays", "author": "Paul Graham", "url": "http://www.aaronsw.com/2002/feeds/pgessays.rss", "topic_hint": "wealth", "weight": 0.95 },
-    { "id": "naval_blog", "name": "Naval Blog", "author": "Naval Ravikant", "url": "https://nav.al/feed", "topic_hint": "wealth", "weight": 0.95 },
-    { "id": "simonw", "name": "Simon Willison", "author": "Simon Willison", "url": "https://simonwillison.net/atom/everything/", "topic_hint": "tech_ai", "weight": 0.90 },
-    { "id": "marginalrev", "name": "Marginal Revolution", "author": "Tyler Cowen", "url": "https://feeds.feedburner.com/marginalrevolution/feed", "topic_hint": "macro", "weight": 0.89 }
+    { "id": "naval_blog", "name": "Naval (nav.al)", "author": "Naval Ravikant", "url": "https://nav.al/feed", "topic_hint": "wealth", "lang": "en", "weight": 1.0, "max_items": 10 },
+    { "id": "farnam_street", "name": "Farnam Street", "author": "Shane Parrish", "url": "https://fs.blog/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.95, "max_items": 10 },
+    { "id": "sahil_bloom", "name": "Sahil Bloom", "author": "Sahil Bloom", "url": "https://www.sahilbloom.com/newsletter/rss.xml", "topic_hint": "wealth", "lang": "en", "weight": 0.90, "max_items": 10 },
+    { "id": "sspai", "name": "少数派", "author": "少数派", "url": "https://sspai.com/feed", "topic_hint": "wealth", "lang": "zh", "weight": 0.85, "max_items": 12 },
+    { "id": "paul_graham", "name": "Paul Graham Essays", "author": "Paul Graham", "url": "http://www.aaronsw.com/2002/feeds/pgessays.rss", "topic_hint": "wealth", "lang": "en", "weight": 1.0, "max_items": 10 },
+    { "id": "ofdollarsanddata", "name": "Of Dollars And Data", "author": "Nick Maggiulli", "url": "https://ofdollarsanddata.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.95, "max_items": 10 },
+    { "id": "awealthofcommonsense", "name": "A Wealth of Common Sense", "author": "Ben Carlson", "url": "https://awealthofcommonsense.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.92, "max_items": 10 },
+    { "id": "net_interest", "name": "Net Interest", "author": "Marc Rubinstein", "url": "https://www.netinterest.co/feed", "topic_hint": "companies", "lang": "en", "weight": 0.95, "max_items": 10 },
+    { "id": "the_generalist", "name": "The Generalist", "author": "Mario Gabriele", "url": "https://www.generalist.com/feed", "topic_hint": "companies", "lang": "en", "weight": 0.92, "max_items": 8 },
+    { "id": "one_useful_thing", "name": "Ethan Mollick", "author": "Ethan Mollick", "url": "https://www.oneusefulthing.org/feed", "topic_hint": "tech_ai", "lang": "en", "weight": 0.95, "max_items": 10 },
+    { "id": "stratechery", "name": "Stratechery", "author": "Ben Thompson", "url": "https://stratechery.com/feed/", "topic_hint": "tech_ai", "lang": "en", "weight": 0.95, "max_items": 10 },
+    { "id": "simon_willison", "name": "Simon Willison", "author": "Simon Willison", "url": "https://simonwillison.net/atom/everything/", "topic_hint": "tech_ai", "lang": "en", "weight": 0.88, "max_items": 12 },
+    { "id": "baoyu", "name": "宝玉的分享", "author": "宝玉", "url": "https://baoyu.io/feed.xml", "topic_hint": "tech_ai", "lang": "zh", "weight": 0.94, "max_items": 12 },
+    { "id": "ruanyifeng", "name": "阮一峰的网络日志", "author": "阮一峰", "url": "https://www.ruanyifeng.com/blog/atom.xml", "topic_hint": "tech_ai", "lang": "zh", "weight": 0.90, "max_items": 10 }
   ],
-  "wallstreetcn_url": "https://api-one-wscn.awtmt.com/apiv1/search/article?query=%E5%AE%8F%E8%A7%82%20%E7%90%86%E8%B4%A2&cursor=&limit=20&sort=score"
+  "community_apis": {
+    "hn_enabled": true,
+    "hn_min_points": 200,
+    "hn_max_items": 20,
+    "wscn_enabled": true,
+    "wscn_max_items": 15
+  }
 }

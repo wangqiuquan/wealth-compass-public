@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { NewsItem, TopicMeta } from '../types';
-import { kindLabel, platformLabel } from '../format';
+import { editorialPlateStyle, fmtCompact, kindLabel, platformLabel } from '../format';
 
 interface Props {
   item: NewsItem | null;
@@ -12,6 +12,7 @@ interface Props {
   onToggleRead: (id: string) => void;
   onToggleFav: (id: string) => void;
   onChangeNote: (id: string, text: string) => void;
+  onDeleteClip?: (id: string) => void;
 }
 
 export function ReaderDrawer({
@@ -24,6 +25,7 @@ export function ReaderDrawer({
   onToggleRead,
   onToggleFav,
   onChangeNote,
+  onDeleteClip,
 }: Props) {
   const [showOrig, setShowOrig] = useState(false);
 
@@ -45,33 +47,57 @@ export function ReaderDrawer({
   const tks = item.takeaways_zh && item.takeaways_zh.length > 0 ? item.takeaways_zh : item.takeaways;
   const body = item.body_excerpt_zh || item.summary_zh || item.body_excerpt || item.summary;
   const hasEn = Boolean(item.lang === 'en' && (item.title_zh || item.summary_zh));
+  const isClip = item.id.startsWith('clip-');
+  const plate = editorialPlateStyle(item.platform, item.kind);
+  const eng = item.engagement;
 
   return (
     <div className="drawer-mask" onClick={onClose} role="dialog" aria-modal="true" aria-label="精读抽屉">
       <div className="drawer-box" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-top">
-          <div className="chip-row">
+          <div className="chip-row wrap">
             {topic && (
-              <span className="pill" style={{ color: topic.color, background: `${topic.color}14`, borderColor: `${topic.color}38` }}>
+              <span className="pill" style={{ color: topic.color, background: `${topic.color}14`, borderColor: `${topic.color}36` }}>
                 {topic.label}
               </span>
             )}
             <span className="pill dark">{platformLabel(item.platform)}</span>
             <span className="pill">{kindLabel(item.kind)}</span>
+            {isClip && <span className="pill gold-pill">个人剪藏</span>}
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">×</button>
         </div>
 
-        {item.thumbnail && (
+        {item.thumbnail ? (
           <div className="drawer-thumb-wrap">
             <img src={item.thumbnail} alt={item.title_zh || item.title} className="drawer-thumb" />
+          </div>
+        ) : (
+          <div className="editorial-plate drawer-plate" style={{ background: plate.bg }}>
+            <span className="plate-eyebrow" style={{ color: plate.accent }}>
+              {isClip ? 'PERSONAL CLIP · 我的剪藏' : plate.eyebrow}
+            </span>
+            <span className="plate-monogram" style={{ color: plate.accent }} aria-hidden="true">
+              {plate.monogram}
+            </span>
+            <div className="plate-foot">
+              <span>{item.source_name}</span>
+              {item.read_minutes ? <span className="mono">约 {item.read_minutes} 分钟阅读</span> : null}
+            </div>
           </div>
         )}
 
         <h2 className="drawer-title">{item.title_zh || item.title}</h2>
         {showOrig && hasEn && <p className="orig-sub">{item.title}</p>}
-        <div className="drawer-meta">
-          {item.author} · {item.published_date} · 质量评分 {item.quality_score}
+        <div className="drawer-meta mono">
+          <span>{item.author}</span>
+          <span>·</span>
+          <span>{item.published_date}</span>
+          <span>·</span>
+          <span>质量 {item.quality_score}</span>
+          {eng?.points ? <span>· ▲ {fmtCompact(eng.points)}</span> : null}
+          {eng?.likes ? <span>· ♥ {fmtCompact(eng.likes)}</span> : null}
+          {eng?.retweets ? <span>· ↻ {fmtCompact(eng.retweets)}</span> : null}
         </div>
 
         <div className="drawer-btns">
@@ -86,7 +112,12 @@ export function ReaderDrawer({
           </button>
           {hasEn && (
             <button type="button" className={`btn-soft ${showOrig ? 'is-ok' : ''}`} onClick={() => setShowOrig((v) => !v)}>
-              {showOrig ? '收起英文原文' : '查看英文原文'}
+              {showOrig ? '收起原文' : '英文对照'}
+            </button>
+          )}
+          {isClip && onDeleteClip && (
+            <button type="button" className="btn-soft btn-danger-soft" onClick={() => onDeleteClip(item.id)}>
+              删除剪藏
             </button>
           )}
         </div>
@@ -114,11 +145,11 @@ export function ReaderDrawer({
         )}
 
         <div className="drawer-section">
-          <label htmlFor="wc-note"><strong>我的学习笔记</strong>（自动存在本地浏览器，不上传）</label>
+          <label htmlFor="wc-note"><strong>我的学习笔记</strong>（自动保存在浏览器本地，不上传）</label>
           <textarea
             id="wc-note"
             rows={4}
-            placeholder="记下启发、待查问题或提醒自己的话…"
+            placeholder="记下启发、待查问题或提醒自己的投资纪律…"
             value={note}
             onChange={(e) => onChangeNote(item.id, e.target.value)}
           />

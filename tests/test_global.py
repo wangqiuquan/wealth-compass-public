@@ -12,7 +12,12 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from update_global import parse_cnn_fear_greed, parse_yahoo_chart, write_global_snapshot_atomic
+from update_global import (
+    build_global_snapshot,
+    parse_cnn_fear_greed,
+    parse_yahoo_chart,
+    write_global_snapshot_atomic,
+)
 
 
 def test_parse_yahoo_chart_valid_and_empty() -> None:
@@ -71,3 +76,45 @@ def test_global_fail_closed_guard(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="regress"):
         write_global_snapshot_atomic({**good, "meta": {"latest_date": "2026-12-15"}}, target)
     assert json.loads(target.read_text(encoding="utf-8"))["meta"]["latest_date"] == "2026-12-21"
+
+
+def test_build_global_snapshot_exports_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    import update_global
+
+    monkeypatch.setattr(update_global, "fetch_global_assets", lambda _c: [{"id": "sp500", "date": "2026-12-21"}])
+    monkeypatch.setattr(update_global, "fetch_cnn_fear_greed", lambda _c: {"score": 42.0, "regime": "恐慌", "date": "2026-12-21", "series": []})
+    fake_margin = {
+        "date": "2026-12-18",
+        "balance_yi": 22260.4,
+        "rz_balance_yi": 21974.8,
+        "rq_balance_yi": 285.6,
+        "chg_5d_yi": 5.1,
+        "ratio_pct_raw": 2.492,
+        "ratio_pct": 0.0577,
+        "series": [{"d": f"2026-10-{i:02d}", "bal_yi": 22000.0 + i, "ratio": 2.45} for i in range(1, 31)],
+    }
+    monkeypatch.setattr(
+        update_global.core,
+        "build_snapshot",
+        lambda: {
+            "meta": {
+                "latest_trade_date": "2026-12-21",
+                "index_count": 24,
+                "stock_count": 50,
+                "stock_errors": [],
+                "sources": ["danjuan_eva"],
+            },
+            "thermometer": {"temperature": 35.0, "regime": "偏冷", "tone": "cool", "guidance": "", "factors": []},
+            "treasury": {"cn10y": 1.65},
+            "erp": {"current": 0.055, "percentile": 0.8, "series": []},
+            "breadth": {"total_stocks": 5580},
+            "margin": fake_margin,
+            "indices": [],
+            "stocks": [],
+        },
+    )
+    snap = build_global_snapshot()
+    assert snap["margin"] == fake_margin
+    assert snap["margin"]["ratio_pct"] == 0.0577
+    assert snap["margin"]["chg_5d_yi"] == 5.1
+    assert len(snap["margin"]["series"]) == 30

@@ -2,9 +2,10 @@ name: Daily Wealth Compass Update
 
 on:
   schedule:
-    # 北京时间 08:00 (UTC 00:00, 美股收盘后) 与 17:30 (UTC 09:30, A/港股收盘后)
+    # 北京时间 08:00 (UTC 00:00, 美股收盘后)、17:30 (UTC 09:30, A/港股收盘后)、21:00 (UTC 13:00, 晚间海外/社区增补)
     - cron: "0 0 * * *"
     - cron: "30 9 * * *"
+    - cron: "0 13 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   update-all:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,6 +37,12 @@ jobs:
         run: python scripts/update_global.py
 
       - name: Update multi-platform finance news & translate
+        env:
+          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+          RSSHUB_BASE_URL: ${{ secrets.RSSHUB_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python scripts/update_news.py
 
       - name: Commit updated snapshots if changed

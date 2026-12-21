@@ -286,7 +286,8 @@ def main() -> int:
     kb = OUTPUT_PATH.stat().st_size / 1024.0
     print(f"[OK] Wrote {OUTPUT_PATH} ({kb:.1f} KB) latest={snap['meta']['latest_date']}")
     print(f"[DUAL] A股={snap['thermometer']['temperature']}°({snap['thermometer']['regime']}) | 美股CNN={snap['us_sentiment']['score']}({snap['us_sentiment']['regime']})")
-    print(f"[COVERAGE] assets={len(snap['global_assets'])} indices={len(snap['indices'])} stocks={len(snap['stocks'])} errors={snap['meta']['stock_errors']}")
+    m = snap.get("margin") or {}
+    print(f"[COVERAGE] assets={len(snap['global_assets'])} indices={len(snap['indices'])} stocks={len(snap['stocks'])} margin_pts={len(m.get('series') or [])} margin_bal={m.get('balance_yi')} erp_pts={len((snap.get('erp') or {}).get('series') or [])} errors={snap['meta']['stock_errors']}")
     return 0
 
 

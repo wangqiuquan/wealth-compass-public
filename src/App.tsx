@@ -1,30 +1,43 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { BookStatus, GlobalSnapshot, NewsItem, NewsSnapshot, UserState } from './types';
-import { formatTimeShort, toneColor } from './format';
-import { loadUserState, saveUserState } from './storage';
+import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
+import { loadUserState, markStreakToday, saveUserState } from './storage';
 import { OverviewTab } from './components/OverviewTab';
 import { NewsHubTab } from './components/NewsHubTab';
 import { GlobalMarketsTab } from './components/GlobalMarketsTab';
+import { CompaniesTab } from './components/CompaniesTab';
 import { BooksTab } from './components/BooksTab';
-import { ToolsTab } from './components/ToolsTab';
-import { AcademyTab } from './components/AcademyTab';
+import { ToolsAcademyTab } from './components/ToolsAcademyTab';
 import { ReaderDrawer } from './components/ReaderDrawer';
 
-export type TabKey = 'overview' | 'news' | 'markets' | 'books' | 'tools' | 'academy';
+export type TabKey = 'overview' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
 
 function parseHash(): TabKey {
   const h = window.location.hash.replace('#', '').toLowerCase();
-  if (h === 'news' || h === 'markets' || h === 'books' || h === 'tools' || h === 'academy') return h;
+  if (h === 'news' || h === 'markets' || h === 'stocks' || h === 'books' || h === 'tools') return h;
+  if (h === 'academy') return 'tools';
   return 'overview';
 }
 
 const NAV_ITEMS: { key: TabKey; label: string; short: string }[] = [
-  { key: 'overview', label: '今日速览', short: '速览' },
-  { key: 'news', label: '消息降噪', short: '消息' },
-  { key: 'markets', label: '全球与估值', short: '全球' },
-  { key: 'books', label: '书单与频道', short: '书单' },
-  { key: 'tools', label: '小白工具', short: '工具' },
-  { key: 'academy', label: '入门词典', short: '入门' },
+  { key: 'overview', label: '首页', short: '首页' },
+  { key: 'news', label: '全网精选', short: '精选' },
+  { key: 'markets', label: '温度与行情', short: '行情' },
+  { key: 'stocks', label: '公司与价值', short: '公司' },
+  { key: 'books', label: '书单与课程', short: '书单' },
+  { key: 'tools', label: '工具与学院', short: '工具' },
+];
+
+const TICKER_SPEC: { id: string; label: string; isRate?: boolean }[] = [
+  { id: 'sh_comp', label: '上证' },
+  { id: 'csi300', label: '沪深300' },
+  { id: 'sp500', label: '标普500' },
+  { id: 'nasdaq', label: '纳斯达克' },
+  { id: 'hstech', label: '恒生科技' },
+  { id: 'gold', label: '国际黄金' },
+  { id: 'us10y', label: '10Y美债', isRate: true },
+  { id: 'vix', label: 'VIX' },
+  { id: 'usdcny', label: '美元人民币' },
 ];
 
 export default function App() {
@@ -35,6 +48,7 @@ export default function App() {
   const [err, setErr] = useState<string | null>(null);
   const [state, setState] = useState<UserState>(() => loadUserState());
   const [activeNews, setActiveNews] = useState<NewsItem | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     const onHash = () => setTab(parseHash());
@@ -45,6 +59,12 @@ export default function App() {
   useEffect(() => {
     saveUserState(state);
   }, [state]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     let alive = true;
@@ -80,11 +100,25 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const toggleReadNews = (id: string) =>
+  const showToast = (msg: string) => setToast(msg);
+
+  const openNews = (item: NewsItem) => {
+    setActiveNews(item);
     setState((s) => ({
       ...s,
-      readNewsIds: s.readNewsIds.includes(id) ? s.readNewsIds.filter((x) => x !== id) : [...s.readNewsIds, id],
+      streakDates: markStreakToday(s.streakDates),
     }));
+  };
+
+  const toggleReadNews = (id: string) =>
+    setState((s) => {
+      const exists = s.readNewsIds.includes(id);
+      return {
+        ...s,
+        readNewsIds: exists ? s.readNewsIds.filter((x) => x !== id) : [...s.readNewsIds, id],
+        streakDates: exists ? s.streakDates : markStreakToday(s.streakDates),
+      };
+    });
 
   const toggleFavNews = (id: string) =>
     setState((s) => ({
@@ -95,14 +129,43 @@ export default function App() {
   const updateNote = (id: string, text: string) =>
     setState((s) => ({ ...s, notesById: { ...s.notesById, [id]: text } }));
 
-  const setBookStatus = (bookId: string, status: BookStatus) =>
-    setState((s) => ({ ...s, bookStatus: { ...s.bookStatus, [bookId]: status } }));
-
-  const toggleStep = (stepId: string) =>
+  const saveCustomClip = (item: NewsItem) => {
     setState((s) => ({
       ...s,
-      doneSteps: s.doneSteps.includes(stepId) ? s.doneSteps.filter((x) => x !== stepId) : [...s.doneSteps, stepId],
+      customClips: [item, ...s.customClips],
+      favNewsIds: s.favNewsIds.includes(item.id) ? s.favNewsIds : [...s.favNewsIds, item.id],
+      streakDates: markStreakToday(s.streakDates),
     }));
+    showToast('已保存 X 推文剪藏到本地库');
+  };
+
+  const deleteCustomClip = (id: string) => {
+    setState((s) => ({
+      ...s,
+      customClips: s.customClips.filter((x) => x.id !== id),
+      favNewsIds: s.favNewsIds.filter((x) => x !== id),
+      readNewsIds: s.readNewsIds.filter((x) => x !== id),
+    }));
+    setActiveNews(null);
+    showToast('已移除该条个人剪藏');
+  };
+
+  const setBookStatus = (bookId: string, status: BookStatus) =>
+    setState((s) => ({
+      ...s,
+      bookStatus: { ...s.bookStatus, [bookId]: status },
+      streakDates: status === 'none' ? s.streakDates : markStreakToday(s.streakDates),
+    }));
+
+  const toggleStep = (stepId: string) =>
+    setState((s) => {
+      const exists = s.doneSteps.includes(stepId);
+      return {
+        ...s,
+        doneSteps: exists ? s.doneSteps.filter((x) => x !== stepId) : [...s.doneSteps, stepId],
+        streakDates: exists ? s.streakDates : markStreakToday(s.streakDates),
+      };
+    });
 
   const toggleFavStock = (code: string) =>
     setState((s) => ({
@@ -110,22 +173,66 @@ export default function App() {
       favStocks: s.favStocks.includes(code) ? s.favStocks.filter((x) => x !== code) : [...s.favStocks, code],
     }));
 
-  const ashareColor = globalSnap ? toneColor(globalSnap.thermometer.tone) : '#0f766e';
+  const tickerItems = useMemo(() => {
+    if (!globalSnap) return [];
+    const byId = new Map(globalSnap.global_assets.map((a) => [a.id, a]));
+    return TICKER_SPEC.map((spec) => {
+      const a = byId.get(spec.id);
+      if (!a) return null;
+      return {
+        ...spec,
+        price: spec.isRate ? `${a.price.toFixed(2)}%` : fmtPrice(a.price),
+        chg: a.change_1d,
+      };
+    }).filter((x): x is NonNullable<typeof x> => Boolean(x));
+  }, [globalSnap]);
+
+  const ashareColor = globalSnap ? toneColor(globalSnap.thermometer.tone) : '#0f514a';
 
   return (
     <div className="app-shell">
+      {/* Sleek Dark-Slate Market Ticker Tape */}
+      {tickerItems.length > 0 && (
+        <div className="ticker-tape" aria-label="全球核心行情条">
+          <div className="ticker-inner">
+            <span className="ticker-live-tag">
+              <i className="ticker-dot" aria-hidden="true" />
+              GLOBAL PULSE
+            </span>
+            <div className="ticker-track">
+              {tickerItems.map((tk) => (
+                <button
+                  key={tk.id}
+                  type="button"
+                  className="ticker-item"
+                  onClick={() => switchTab('markets')}
+                  title="查看全球温度与行情"
+                >
+                  <span className="ticker-name">{tk.label}</span>
+                  <span className="ticker-price mono">{tk.price}</span>
+                  <span className={`ticker-chg mono ${chgClass(tk.chg)}`}>
+                    {fmtPct(tk.chg, 2, true)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       <header className="topbar">
         <div className="topbar-inner">
           <button type="button" className="brand-btn" onClick={() => switchTab('overview')}>
             <span className="brand-logo" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2.1">
-                <circle cx="12" cy="12" r="9" />
-                <polygon points="12,5 15,12 12,19 9,12" fill="currentColor" stroke="none" />
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9">
+                <circle cx="12" cy="12" r="9.2" strokeOpacity="0.88" />
+                <polygon points="12,4.6 15.2,12 12,19.4 8.8,12" fill="currentColor" stroke="none" />
+                <circle cx="12" cy="12" r="1.4" fill="#0f514a" stroke="none" />
               </svg>
             </span>
             <span className="brand-copy">
               <strong>明镜理财</strong>
-              <small>每天5分钟 · 看懂全球 · 屏蔽噪音</small>
+              <small>MINGJING WEALTH REVIEW · 私人研究级财经降噪站</small>
             </span>
           </button>
 
@@ -144,7 +251,12 @@ export default function App() {
           </nav>
 
           {globalSnap && (
-            <div className="status-chip">
+            <button
+              type="button"
+              className="status-chip"
+              onClick={() => switchTab('markets')}
+              title="查看双市场冷暖温度计详情"
+            >
               <span className="mono" style={{ color: ashareColor, fontWeight: 700 }}>
                 A股 {globalSnap.thermometer.temperature.toFixed(0)}°
               </span>
@@ -152,7 +264,7 @@ export default function App() {
               <span className="mono" style={{ color: toneColor(globalSnap.us_sentiment.tone), fontWeight: 700 }}>
                 美股 {globalSnap.us_sentiment.score.toFixed(0)}
               </span>
-            </div>
+            </button>
           )}
         </div>
       </header>
@@ -161,7 +273,7 @@ export default function App() {
         {loading && (
           <div className="state-box">
             <div className="spinner" />
-            <p>正在加载全球市场与精选资讯...</p>
+            <p>正在加载全球市场快照与全网降噪精选…</p>
           </div>
         )}
         {err && !loading && (
@@ -176,21 +288,30 @@ export default function App() {
               <OverviewTab
                 globalSnap={globalSnap}
                 newsSnap={newsSnap}
-                onOpenNews={setActiveNews}
+                onOpenNews={openNews}
                 onJump={switchTab}
+                onToast={showToast}
               />
             )}
             {tab === 'news' && (
               <NewsHubTab
                 newsSnap={newsSnap}
                 state={state}
-                onOpenNews={setActiveNews}
+                onOpenNews={openNews}
                 onToggleRead={toggleReadNews}
                 onToggleFav={toggleFavNews}
+                onSaveClip={saveCustomClip}
+                onToast={showToast}
               />
             )}
             {tab === 'markets' && (
               <GlobalMarketsTab
+                globalSnap={globalSnap}
+                onJump={switchTab}
+              />
+            )}
+            {tab === 'stocks' && (
+              <CompaniesTab
                 globalSnap={globalSnap}
                 favStocks={new Set(state.favStocks)}
                 onToggleFavStock={toggleFavStock}
@@ -199,9 +320,9 @@ export default function App() {
             {tab === 'books' && (
               <BooksTab bookStatus={state.bookStatus} onSetStatus={setBookStatus} />
             )}
-            {tab === 'tools' && <ToolsTab globalSnap={globalSnap} />}
-            {tab === 'academy' && (
-              <AcademyTab
+            {tab === 'tools' && (
+              <ToolsAcademyTab
+                globalSnap={globalSnap}
                 doneSteps={new Set(state.doneSteps)}
                 onToggleStep={toggleStep}
                 onJump={switchTab}
@@ -213,16 +334,21 @@ export default function App() {
 
       <footer className="site-footer">
         <div className="footer-inner">
+          <div className="footer-brand-row">
+            <span className="footer-mark">明镜理财 · MINGJING WEALTH REVIEW</span>
+            <span className="footer-rule" aria-hidden="true" />
+            <span className="muted-sm">免费 · 开源 · 零广告 · 本地隐私优先</span>
+          </div>
           <div className="footer-line">
-            <strong>数据来源：</strong>Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股) · 新浪财经 · 腾讯行情 · YouTube 官方 RSS · 雪球社区(RSSHub) · 华尔街见闻 · 海外大师专栏
+            <strong>数据来源：</strong>Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · YouTube 官方 RSS · 雪球热帖(RSSHub) · X 精选观点 · Hacker News · 大师长文 RSS · 华尔街见闻
           </div>
           {globalSnap && newsSnap && (
-            <div className="footer-line muted">
-              全球快照：{formatTimeShort(globalSnap.meta.generated_at)}（{globalSnap.meta.global_asset_count} 项全球资产 / {globalSnap.meta.index_count} 指数 / {globalSnap.meta.stock_count} 家企业） · 资讯快照：{formatTimeShort(newsSnap.meta.generated_at)}（{newsSnap.stats.total_items} 条降噪精选，北京时间自动更新）
+            <div className="footer-line muted mono">
+              全球快照：{formatTimeShort(globalSnap.meta.generated_at)}（{globalSnap.meta.global_asset_count} 资产 / {globalSnap.meta.index_count} 指数 / {globalSnap.meta.stock_count} 企业） · 资讯快照：{formatTimeShort(newsSnap.meta.generated_at)}（{newsSnap.stats.total_items} 条降噪精选，北京时间每日自动更新）
             </div>
           )}
           <div className="footer-disclaimer">
-            免责与隐私声明：本站仅整理公开财经信息与提供财商科普工具，绝不荐股喊单、不承诺收益、不托管任何资金。所有书单进度、收藏、笔记与计算器数据仅保存在你自己的浏览器本地，不会上传服务器。
+            免责与隐私声明：本站仅整理公开财经信息与提供财商科普工具，绝不荐股喊单、不承诺收益、不托管任何资金。所有书单进度、收藏、个人剪藏、笔记与计算器数据仅保存在当前浏览器本地，不会上传服务器。
           </div>
         </div>
       </footer>
@@ -237,7 +363,15 @@ export default function App() {
         onToggleRead={toggleReadNews}
         onToggleFav={toggleFavNews}
         onChangeNote={updateNote}
+        onDeleteClip={deleteCustomClip}
       />
+
+      {toast && (
+        <div className="toast-banner" role="status" aria-live="polite">
+          <span className="toast-dot" aria-hidden="true" />
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

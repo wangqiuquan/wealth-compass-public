@@ -2,7 +2,7 @@ export type Tone = 'cold' | 'cool' | 'neutral' | 'warm' | 'hot';
 export type StockStyle = 'blue_chip' | 'white_horse' | 'hard_tech' | 'hk_unicorn';
 export type IndexGroup = 'broad' | 'dividend_style' | 'sector' | 'hk';
 export type NewsKind = 'video' | 'community' | 'essay' | 'flash';
-export type NewsPlatform = 'youtube' | 'xueqiu' | 'x' | 'blog' | 'wallstreetcn' | 'web';
+export type NewsPlatform = 'youtube' | 'xueqiu' | 'x' | 'blog' | 'hn' | 'wallstreetcn' | 'web';
 export type BookStage = 'mindset' | 'index' | 'value' | 'cycle';
 export type BookStatus = 'none' | 'want' | 'reading' | 'done';
 
@@ -69,6 +69,23 @@ export interface ErpSummary {
   plus1: number;
   minus1: number;
   series: { d: string; erp: number; pe: number; cn10y: number }[];
+}
+
+export interface MarginPoint {
+  d: string;
+  bal_yi: number;
+  ratio: number;
+}
+
+export interface MarginSummary {
+  date?: string;
+  balance_yi: number;
+  rz_balance_yi: number;
+  rq_balance_yi?: number;
+  chg_5d_yi: number;
+  ratio_pct_raw: number;
+  ratio_pct: number;
+  series: MarginPoint[];
 }
 
 export interface MarketBreadth {
@@ -187,6 +204,7 @@ export interface GlobalSnapshot {
   thermometer: Thermometer;
   treasury: Treasury;
   erp: ErpSummary;
+  margin?: MarginSummary;
   breadth: MarketBreadth;
   indices: IndexItem[];
   stocks: StockItem[];
@@ -196,6 +214,13 @@ export interface TopicMeta {
   id: string;
   label: string;
   color: string;
+}
+
+export interface NewsEngagement {
+  likes?: number;
+  retweets?: number;
+  replies?: number;
+  points?: number;
 }
 
 export interface NewsItem {
@@ -220,6 +245,8 @@ export interface NewsItem {
   quality_score: number;
   takeaways: string[];
   takeaways_zh?: string[];
+  engagement?: NewsEngagement;
+  read_minutes?: number;
 }
 
 export interface NewsSnapshot {
@@ -237,6 +264,7 @@ export interface NewsSnapshot {
     by_kind: Record<string, number>;
     by_platform: Record<string, number>;
     today_picks: string[];
+    daily_14d?: { date: string; count: number }[];
     source_health: Record<string, { name: string; status: string; count: number; error?: string }>;
   };
   items: NewsItem[];
@@ -249,4 +277,6 @@ export interface UserState {
   bookStatus: Record<string, BookStatus>;
   doneSteps: string[];
   favStocks: string[];
+  streakDates: string[];
+  customClips: NewsItem[];
 }
