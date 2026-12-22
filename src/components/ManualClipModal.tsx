@@ -100,7 +100,7 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
       setRetweets(tw.retweets);
       setReplies(tw.replies);
       setPublishedAt(tw.created_at || new Date().toISOString());
-      setFeedback({ tone: 'ok', text: '已自动抓取推文正文与互动数据，可直接核对主题后保存。' });
+      setFeedback({ tone: 'ok', text: '已自动抓取推文正文与互动数据，可核对主题后保存。' });
     } catch {
       setAuthor(`@${parsed.handle}`);
       setFeedback({
@@ -163,12 +163,12 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-top">
           <div>
-            <span className="editorial-eyebrow-dark">PERSONAL CLIP</span>
+            <span className="eyebrow accent-ink">PERSONAL CLIP</span>
             <h2 className="modal-title">剪藏 X 推文到本地库</h2>
           </div>
           <button type="button" className="icon-btn" onClick={resetAndClose} aria-label="关闭弹窗">×</button>
         </div>
-        <p className="card-sub">
+        <p className="modal-sub">
           粘贴任意 <code>x.com</code> 或 <code>twitter.com</code> 状态链接，自动通过 FxTwitter 抓取正文与互动数；也支持手动录入，仅保存在当前浏览器。
         </p>
 
@@ -183,7 +183,7 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
               />
-              <button type="button" className="btn-gold" onClick={handleFetch} disabled={fetching}>
+              <button type="button" className="btn-soft" onClick={handleFetch} disabled={fetching}>
                 {fetching ? '抓取中…' : '自动抓取'}
               </button>
             </div>
@@ -240,7 +240,7 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
 
           <div className="modal-actions">
             <button type="button" className="btn-soft" onClick={resetAndClose}>取消</button>
-            <button type="submit" className="btn-primary">保存到我的剪藏</button>
+            <button type="submit" className="btn-ink">保存到我的剪藏</button>
           </div>
         </form>
       </div>

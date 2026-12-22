@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import type { NewsItem, NewsKind, NewsPlatform, NewsSnapshot, UserState } from '../types';
 import {
   computeStreak,
-  editorialPlateStyle,
   fmtCompact,
   kindLabel,
   platformLabel,
@@ -129,81 +128,67 @@ export function NewsHubTab({
     a.download = `mingjing-notes-${newsSnap.meta.latest_date}.md`;
     a.click();
     URL.revokeObjectURL(a.href);
-    onToast('已导出 Markdown 收藏与笔记');
+    onToast('已导出 Markdown 笔记');
   };
 
   return (
-    <div className="stack">
-      {/* Learning Progress & 14-Day Trend Bar */}
-      <section className="card news-header-card">
-        <div className="card-head compact">
+    <div className="editorial-flow">
+      <section className="page-header-ledger">
+        <div className="page-header-top">
           <div>
-            <span className="section-eyebrow">INTELLIGENCE DESK</span>
-            <h2 className="serif-heading">全网理财消息降噪精选</h2>
-            <p className="card-sub">
-              统一聚合 X、雪球、YouTube、大师长文、Hacker News 与华尔街见闻；自动过滤短水帖并中译英文观点。
+            <span className="eyebrow">INTELLIGENCE DESK</span>
+            <h1 className="page-title">全网精选</h1>
+            <p className="page-deck">
+              聚合 X、雪球、YouTube、大师长文、Hacker News 与华尔街见闻；过滤水帖，英文内容自动中译并支持原文对照。
             </p>
           </div>
-          <div className="chip-row wrap">
-            <button type="button" className="btn-gold" onClick={() => setClipOpen(true)}>
-              + 剪藏 X 推文
+          <div className="page-header-actions">
+            <button type="button" className="btn-ink" onClick={() => setClipOpen(true)}>
+              剪藏 X 推文
             </button>
             <button type="button" className="btn-soft" onClick={onExport}>
-              导出笔记 (.md)
+              导出笔记
             </button>
           </div>
         </div>
 
-        <div className="progress-trend-panel">
-          <div className="learning-kpis">
-            <div className="learn-kpi">
-              <span>已读</span>
-              <strong className="mono">{state.readNewsIds.length}</strong>
-            </div>
-            <div className="learn-kpi">
-              <span>收藏</span>
-              <strong className="mono gold-ink">{state.favNewsIds.length}</strong>
-            </div>
-            <div className="learn-kpi">
-              <span>连续打卡</span>
-              <strong className="mono teal-ink">{streakDays} 天</strong>
-              <small>{hasReadToday ? '今日已读' : '读一篇即打卡'}</small>
-            </div>
-            <div className="learn-kpi">
-              <span>个人剪藏</span>
-              <strong className="mono">{state.customClips.length}</strong>
-            </div>
+        {/* Quiet inline reading stats + monochrome 14d histogram */}
+        <div className="reading-ledger">
+          <div className="reading-kpis">
+            <div><span>已读</span><strong className="mono">{state.readNewsIds.length}</strong></div>
+            <div><span>收藏</span><strong className="mono">{state.favNewsIds.length}</strong></div>
+            <div><span>连续阅读</span><strong className="mono">{streakDays} 天</strong><small>{hasReadToday ? '今日已读' : '打开即打卡'}</small></div>
+            <div><span>个人剪藏</span><strong className="mono">{state.customClips.length}</strong></div>
           </div>
 
-          <div className="trend-14d-box">
-            <div className="trend-14d-head">
-              <span>近 14 日精选更新量</span>
-              <span className="mono muted-sm">累计 {allItems.length} 条</span>
+          <div className="histogram-box">
+            <div className="histogram-head">
+              <span>近 14 日更新量</span>
+              <span className="mono">{allItems.length} 条</span>
             </div>
-            <div className="trend-14d-bars" role="img" aria-label="近14日更新趋势柱状图">
+            <div className="histogram-bars" role="img" aria-label="近14日更新趋势柱状图">
               {trend14d.map((d) => {
-                const h = Math.max(8, Math.round((d.count / maxTrend) * 100));
+                const h = Math.max(6, Math.round((d.count / maxTrend) * 100));
                 return (
-                  <div key={d.date} className="trend-bar-col" title={`${d.date}：${d.count} 条`}>
-                    <div
-                      className={`trend-bar-fill ${d.count > 0 ? 'has-data' : ''}`}
-                      style={{ height: `${h}%` }}
-                    />
+                  <div key={d.date} className="hist-col" title={`${d.date}：${d.count} 条`}>
+                    <div className={`hist-fill ${d.count > 0 ? 'on' : ''}`} style={{ height: `${h}%` }} />
                   </div>
                 );
               })}
             </div>
-            <div className="trend-14d-axis mono">
+            <div className="histogram-axis mono">
               <span>{trend14d[0]?.date.slice(5)}</span>
               <span>{trend14d[trend14d.length - 1]?.date.slice(5)}</span>
             </div>
           </div>
         </div>
+      </section>
 
-        {/* Platform Pills */}
-        <div className="filter-section">
+      {/* Clean hairline filter strip */}
+      <section className="filter-ledger">
+        <div className="filter-row">
           <span className="filter-label">信源</span>
-          <div className="chip-row wrap">
+          <div className="text-tabs">
             {PLATFORM_ORDER.map((p) => {
               const count =
                 p === 'all'
@@ -212,36 +197,35 @@ export function NewsHubTab({
                   ? state.customClips.length
                   : platformCounts[p] || 0;
               if (p !== 'all' && p !== 'clips' && count === 0 && platform !== p) return null;
-              const label = p === 'all' ? '全部平台' : p === 'clips' ? '我的剪藏' : platformLabel(p);
+              const label = p === 'all' ? '全部' : p === 'clips' ? '剪藏' : platformLabel(p);
               return (
                 <button
                   key={p}
                   type="button"
-                  className={`chip-btn platform-chip ${platform === p ? 'active' : ''}`}
+                  className={`text-tab ${platform === p ? 'active' : ''}`}
                   onClick={() => setPlatform(p)}
                 >
-                  {label} <span className="chip-count mono">{count}</span>
+                  {label} <span className="mono muted-sm">{count}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Topic Pills */}
-        <div className="filter-section">
+        <div className="filter-row">
           <span className="filter-label">主题</span>
-          <div className="chip-row wrap">
-            <button type="button" className={`chip-btn ${topic === 'all' ? 'active' : ''}`} onClick={() => setTopic('all')}>
-              全部 ({allItems.length})
+          <div className="text-tabs">
+            <button type="button" className={`text-tab ${topic === 'all' ? 'active' : ''}`} onClick={() => setTopic('all')}>
+              全部
             </button>
             {newsSnap.topics.map((t) => (
               <button
                 key={t.id}
                 type="button"
-                className={`chip-btn ${topic === t.id ? 'active' : ''}`}
+                className={`text-tab ${topic === t.id ? 'active' : ''}`}
                 onClick={() => setTopic(t.id)}
               >
-                {t.label} ({newsSnap.stats.by_topic[t.id] || 0})
+                {t.label}
               </button>
             ))}
           </div>
@@ -251,7 +235,7 @@ export function NewsHubTab({
           <input
             type="search"
             className="input"
-            placeholder="搜索标题、作者、X / 雪球 / YouTube 关键词…"
+            placeholder="搜索标题、作者、关键词…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -260,13 +244,13 @@ export function NewsHubTab({
             <option value="video">YouTube 视频</option>
             <option value="community">雪球 / X 社区</option>
             <option value="essay">深度长文</option>
-            <option value="flash">宏观 / 科技快讯</option>
+            <option value="flash">宏观快讯</option>
           </select>
           <select className="input" value={status} onChange={(e) => setStatus(e.target.value as 'all' | 'unread' | 'fav' | 'noted')} aria-label="阅读状态">
             <option value="all">全部状态</option>
-            <option value="unread">只看未读</option>
-            <option value="fav">我的收藏</option>
-            <option value="noted">已有笔记</option>
+            <option value="unread">未读</option>
+            <option value="fav">已收藏</option>
+            <option value="noted">有笔记</option>
           </select>
           <select className="input" value={sortBy} onChange={(e) => setSortBy(e.target.value as 'score' | 'latest')} aria-label="排序">
             <option value="score">质量优先</option>
@@ -277,92 +261,83 @@ export function NewsHubTab({
             className={`btn-soft ${bilingual ? 'is-ok' : ''}`}
             onClick={() => setBilingual((v) => !v)}
           >
-            {bilingual ? '中英双语' : '中文优先'}
+            {bilingual ? '中英双语' : '仅看中文'}
           </button>
         </div>
 
-        <div className="muted-sm" style={{ marginTop: 10 }}>
-          当前匹配 <strong>{filtered.length}</strong> 条 · 快照更新于 {newsSnap.meta.latest_date}
+        <div className="filter-count mono">
+          共 {filtered.length} 条结果 · 更新于 {newsSnap.meta.latest_date}
         </div>
       </section>
 
       {filtered.length === 0 ? (
-        <div className="card empty-box">没有匹配的内容，试试清空搜索词或切换信源筛选。</div>
+        <div className="empty-box">没有匹配的内容，试试清空关键词或切换筛选条件。</div>
       ) : (
-        <div className="news-grid-3">
+        <div className="news-editorial-grid">
           {filtered.slice(0, 96).map((it) => {
             const tp = topicMap.get(it.topic);
             const isRead = readSet.has(it.id);
             const isFav = favSet.has(it.id);
             const isClip = it.id.startsWith('clip-');
-            const plate = editorialPlateStyle(it.platform, it.kind);
             const eng = it.engagement;
             return (
-              <article key={it.id} className={`news-card ${isRead ? 'is-read' : ''}`} onClick={() => onOpenNews(it)}>
-                {it.thumbnail ? (
-                  <div className="thumb-wrap">
+              <article key={it.id} className={`ed-card ${isRead ? 'is-read' : ''}`} onClick={() => onOpenNews(it)}>
+                {it.thumbnail && (
+                  <div className="story-thumb">
                     <img src={it.thumbnail} alt={it.title_zh || it.title} loading="lazy" />
-                    <span className="play-badge">▶ 观看视频</span>
-                  </div>
-                ) : (
-                  <div className="editorial-plate compact" style={{ background: plate.bg }}>
-                    <span className="plate-eyebrow" style={{ color: plate.accent }}>
-                      {isClip ? 'PERSONAL CLIP · 我的剪藏' : plate.eyebrow}
-                    </span>
-                    <span className="plate-monogram" style={{ color: plate.accent }} aria-hidden="true">
-                      {plate.monogram}
-                    </span>
-                    <div className="plate-foot">
-                      <span>{it.source_name}</span>
-                      {it.read_minutes ? <span className="mono">{it.read_minutes} min</span> : null}
-                    </div>
+                    <span className="thumb-tag">VIDEO</span>
                   </div>
                 )}
 
-                <div className="news-card-body">
-                  <div className="chip-row wrap">
-                    {tp && (
-                      <span className="pill" style={{ color: tp.color, background: `${tp.color}14`, borderColor: `${tp.color}36` }}>
-                        {tp.label}
-                      </span>
-                    )}
-                    <span className="pill dark">{platformLabel(it.platform)}</span>
-                    {isClip && <span className="pill gold-pill">个人剪藏</span>}
-                    {!it.thumbnail && !isClip && <span className="pill">{kindLabel(it.kind)}</span>}
-                  </div>
-                  <h3>{it.title_zh || it.title}</h3>
-                  {bilingual && it.title_zh && it.title_zh !== it.title && (
-                    <div className="orig-sub">{it.title}</div>
+                <div className="story-eyebrow-row">
+                  <span className="accent-ink">{isClip ? '个人剪藏' : platformLabel(it.platform)}</span>
+                  {tp && (
+                    <>
+                      <span className="sep">/</span>
+                      <span>{tp.label}</span>
+                    </>
                   )}
-                  <p className="clamp-3">{it.summary_zh || it.summary}</p>
-
-                  {(eng?.likes || eng?.retweets || eng?.points) && (
-                    <div className="eng-row mono">
-                      {eng.points ? <span>▲ {fmtCompact(eng.points)}</span> : null}
-                      {eng.likes ? <span>♥ {fmtCompact(eng.likes)}</span> : null}
-                      {eng.retweets ? <span>↻ {fmtCompact(eng.retweets)}</span> : null}
-                    </div>
+                  {!it.thumbnail && (
+                    <>
+                      <span className="sep">/</span>
+                      <span>{kindLabel(it.kind)}</span>
+                    </>
                   )}
+                  {it.read_minutes ? (
+                    <>
+                      <span className="sep">/</span>
+                      <span className="mono">{it.read_minutes}m</span>
+                    </>
+                  ) : null}
+                </div>
 
-                  <div className="news-foot">
-                    <span className="meta-ellipsis">{it.author} · {it.published_date}</span>
-                    <div className="card-mini-actions">
-                      <button
-                        type="button"
-                        className={`mini-btn ${isRead ? 'ok' : ''}`}
-                        onClick={(e) => { e.stopPropagation(); onToggleRead(it.id); }}
-                      >
-                        {isRead ? '已读' : '标读'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`mini-btn ${isFav ? 'gold' : ''}`}
-                        onClick={(e) => { e.stopPropagation(); onToggleFav(it.id); }}
-                        aria-label="收藏"
-                      >
-                        {isFav ? '★' : '☆'}
-                      </button>
-                    </div>
+                <h3 className="ed-card-title">{it.title_zh || it.title}</h3>
+                {bilingual && it.title_zh && it.title_zh !== it.title && (
+                  <div className="orig-sub">{it.title}</div>
+                )}
+                <p className="ed-card-excerpt clamp-3">{it.summary_zh || it.summary}</p>
+
+                <div className="ed-card-foot">
+                  <span className="meta-ellipsis">
+                    {it.author} · <span className="mono">{it.published_date}</span>
+                    {eng?.points ? <span className="mono"> · {fmtCompact(eng.points)} 分</span> : null}
+                    {eng?.likes ? <span className="mono"> · {fmtCompact(eng.likes)} 赞</span> : null}
+                  </span>
+                  <div className="card-mini-actions">
+                    <button
+                      type="button"
+                      className={`text-action-btn ${isRead ? 'is-active' : ''}`}
+                      onClick={(e) => { e.stopPropagation(); onToggleRead(it.id); }}
+                    >
+                      {isRead ? '已读' : '标读'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`text-action-btn ${isFav ? 'is-accent' : ''}`}
+                      onClick={(e) => { e.stopPropagation(); onToggleFav(it.id); }}
+                    >
+                      {isFav ? '已藏' : '收藏'}
+                    </button>
                   </div>
                 </div>
               </article>

@@ -20,7 +20,7 @@ function parseHash(): TabKey {
 }
 
 const NAV_ITEMS: { key: TabKey; label: string; short: string }[] = [
-  { key: 'overview', label: '首页', short: '首页' },
+  { key: 'overview', label: '头版', short: '头版' },
   { key: 'news', label: '全网精选', short: '精选' },
   { key: 'markets', label: '温度与行情', short: '行情' },
   { key: 'stocks', label: '公司与价值', short: '公司' },
@@ -34,10 +34,10 @@ const TICKER_SPEC: { id: string; label: string; isRate?: boolean }[] = [
   { id: 'sp500', label: '标普500' },
   { id: 'nasdaq', label: '纳斯达克' },
   { id: 'hstech', label: '恒生科技' },
-  { id: 'gold', label: '国际黄金' },
+  { id: 'gold', label: '黄金' },
   { id: 'us10y', label: '10Y美债', isRate: true },
   { id: 'vix', label: 'VIX' },
-  { id: 'usdcny', label: '美元人民币' },
+  { id: 'usdcny', label: 'USD/CNY' },
 ];
 
 export default function App() {
@@ -136,7 +136,7 @@ export default function App() {
       favNewsIds: s.favNewsIds.includes(item.id) ? s.favNewsIds : [...s.favNewsIds, item.id],
       streakDates: markStreakToday(s.streakDates),
     }));
-    showToast('已保存 X 推文剪藏到本地库');
+    showToast('已保存 X 推文剪藏');
   };
 
   const deleteCustomClip = (id: string) => {
@@ -147,7 +147,7 @@ export default function App() {
       readNewsIds: s.readNewsIds.filter((x) => x !== id),
     }));
     setActiveNews(null);
-    showToast('已移除该条个人剪藏');
+    showToast('已移除剪藏');
   };
 
   const setBookStatus = (bookId: string, status: BookStatus) =>
@@ -187,18 +187,13 @@ export default function App() {
     }).filter((x): x is NonNullable<typeof x> => Boolean(x));
   }, [globalSnap]);
 
-  const ashareColor = globalSnap ? toneColor(globalSnap.thermometer.tone) : '#0f514a';
-
   return (
     <div className="app-shell">
-      {/* Sleek Dark-Slate Market Ticker Tape */}
+      {/* Warm Stone Editorial Market Tape */}
       {tickerItems.length > 0 && (
         <div className="ticker-tape" aria-label="全球核心行情条">
           <div className="ticker-inner">
-            <span className="ticker-live-tag">
-              <i className="ticker-dot" aria-hidden="true" />
-              GLOBAL PULSE
-            </span>
+            <span className="ticker-label mono">行情速递</span>
             <div className="ticker-track">
               {tickerItems.map((tk) => (
                 <button
@@ -206,7 +201,6 @@ export default function App() {
                   type="button"
                   className="ticker-item"
                   onClick={() => switchTab('markets')}
-                  title="查看全球温度与行情"
                 >
                   <span className="ticker-name">{tk.label}</span>
                   <span className="ticker-price mono">{tk.price}</span>
@@ -220,60 +214,60 @@ export default function App() {
         </div>
       )}
 
-      <header className="topbar">
-        <div className="topbar-inner">
-          <button type="button" className="brand-btn" onClick={() => switchTab('overview')}>
-            <span className="brand-logo" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9">
-                <circle cx="12" cy="12" r="9.2" strokeOpacity="0.88" />
-                <polygon points="12,4.6 15.2,12 12,19.4 8.8,12" fill="currentColor" stroke="none" />
-                <circle cx="12" cy="12" r="1.4" fill="#0f514a" stroke="none" />
-              </svg>
-            </span>
-            <span className="brand-copy">
-              <strong>明镜理财</strong>
-              <small>MINGJING WEALTH REVIEW · 私人研究级财经降噪站</small>
-            </span>
+      {/* Broadsheet Editorial Masthead */}
+      <header className="masthead">
+        <div className="masthead-top">
+          <div className="masthead-meta-left mono">
+            {globalSnap ? globalSnap.meta.latest_date.replace(/-/g, '.') : 'DAILY EDITION'}
+            <span className="masthead-dot">/</span>
+            每日三次更新
+          </div>
+
+          <button type="button" className="masthead-title-btn" onClick={() => switchTab('overview')}>
+            <span className="masthead-title">明 镜</span>
+            <span className="masthead-sub">全球市场与个人理财日报</span>
           </button>
 
-          <nav className="nav-bar" aria-label="主导航">
+          <div className="masthead-meta-right">
+            {globalSnap && (
+              <button
+                type="button"
+                className="masthead-thermo-link mono"
+                onClick={() => switchTab('markets')}
+              >
+                <span style={{ color: toneColor(globalSnap.thermometer.tone) }}>
+                  A股 {globalSnap.thermometer.temperature.toFixed(1)}°
+                </span>
+                <span className="masthead-dot">/</span>
+                <span style={{ color: toneColor(globalSnap.us_sentiment.tone) }}>
+                  美股 {globalSnap.us_sentiment.score.toFixed(0)}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <nav className="masthead-nav" aria-label="主导航">
+          <div className="masthead-nav-inner">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.key}
                 type="button"
-                className={`nav-btn ${tab === item.key ? 'active' : ''}`}
+                className={`nav-link ${tab === item.key ? 'active' : ''}`}
                 onClick={() => switchTab(item.key)}
               >
                 <span className="nav-full">{item.label}</span>
                 <span className="nav-short">{item.short}</span>
               </button>
             ))}
-          </nav>
-
-          {globalSnap && (
-            <button
-              type="button"
-              className="status-chip"
-              onClick={() => switchTab('markets')}
-              title="查看双市场冷暖温度计详情"
-            >
-              <span className="mono" style={{ color: ashareColor, fontWeight: 700 }}>
-                A股 {globalSnap.thermometer.temperature.toFixed(0)}°
-              </span>
-              <span className="sep">·</span>
-              <span className="mono" style={{ color: toneColor(globalSnap.us_sentiment.tone), fontWeight: 700 }}>
-                美股 {globalSnap.us_sentiment.score.toFixed(0)}
-              </span>
-            </button>
-          )}
-        </div>
+          </div>
+        </nav>
       </header>
 
       <main className="main-wrap">
         {loading && (
           <div className="state-box">
-            <div className="spinner" />
-            <p>正在加载全球市场快照与全网降噪精选…</p>
+            <p className="muted">正在读取最新市场与精选数据…</p>
           </div>
         )}
         {err && !loading && (
@@ -335,20 +329,19 @@ export default function App() {
       <footer className="site-footer">
         <div className="footer-inner">
           <div className="footer-brand-row">
-            <span className="footer-mark">明镜理财 · MINGJING WEALTH REVIEW</span>
-            <span className="footer-rule" aria-hidden="true" />
-            <span className="muted-sm">免费 · 开源 · 零广告 · 本地隐私优先</span>
+            <span className="footer-mark">明 镜</span>
+            <span className="footer-tagline">独立 · 客观 · 零广告 · 每日自动更新</span>
           </div>
           <div className="footer-line">
-            <strong>数据来源：</strong>Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · YouTube 官方 RSS · 雪球热帖(RSSHub) · X 精选观点 · Hacker News · 大师长文 RSS · 华尔街见闻
+            数据来源：Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · YouTube · 雪球 · X · Hacker News · 大师专栏 · 华尔街见闻
           </div>
           {globalSnap && newsSnap && (
             <div className="footer-line muted mono">
-              全球快照：{formatTimeShort(globalSnap.meta.generated_at)}（{globalSnap.meta.global_asset_count} 资产 / {globalSnap.meta.index_count} 指数 / {globalSnap.meta.stock_count} 企业） · 资讯快照：{formatTimeShort(newsSnap.meta.generated_at)}（{newsSnap.stats.total_items} 条降噪精选，北京时间每日自动更新）
+              市场快照 {formatTimeShort(globalSnap.meta.generated_at)} · 资讯快照 {formatTimeShort(newsSnap.meta.generated_at)}（共 {newsSnap.stats.total_items} 条）
             </div>
           )}
           <div className="footer-disclaimer">
-            免责与隐私声明：本站仅整理公开财经信息与提供财商科普工具，绝不荐股喊单、不承诺收益、不托管任何资金。所有书单进度、收藏、个人剪藏、笔记与计算器数据仅保存在当前浏览器本地，不会上传服务器。
+            免责声明：本站仅整理公开财经信息与提供财商工具，不构成投资建议、不喊单荐股、不托管资金。个人收藏、笔记、剪藏与书单进度仅存于当前浏览器本地。
           </div>
         </div>
       </footer>
@@ -368,7 +361,6 @@ export default function App() {
 
       {toast && (
         <div className="toast-banner" role="status" aria-live="polite">
-          <span className="toast-dot" aria-hidden="true" />
           {toast}
         </div>
       )}

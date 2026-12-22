@@ -36,28 +36,29 @@ export function chgClass(v: number | null | undefined): string {
   return v > 0 ? 'up' : 'down';
 }
 
+/** Restrained editorial print palette for temperature states */
 export function toneColor(tone: Tone): string {
   switch (tone) {
     case 'cold':
-      return '#0369a1';
+      return '#1D4E68';
     case 'cool':
-      return '#0f514a';
+      return '#1B6B4F';
     case 'neutral':
-      return '#15803d';
+      return '#3A3835';
     case 'warm':
-      return '#b45309';
+      return '#9A5B13';
     case 'hot':
-      return '#b91c1c';
+      return '#8C2D19';
   }
 }
 
 export function tempColor(pct0to100: number | null | undefined): string {
-  if (pct0to100 === null || pct0to100 === undefined || !Number.isFinite(pct0to100)) return '#8a9491';
-  if (pct0to100 < 20) return '#0369a1';
-  if (pct0to100 < 40) return '#0f514a';
-  if (pct0to100 < 60) return '#15803d';
-  if (pct0to100 < 80) return '#b45309';
-  return '#b91c1c';
+  if (pct0to100 === null || pct0to100 === undefined || !Number.isFinite(pct0to100)) return '#8F897F';
+  if (pct0to100 < 20) return '#1D4E68';
+  if (pct0to100 < 40) return '#1B6B4F';
+  if (pct0to100 < 60) return '#5A554E';
+  if (pct0to100 < 80) return '#9A5B13';
+  return '#8C2D19';
 }
 
 export function kindLabel(kind: NewsKind): string {
@@ -67,7 +68,7 @@ export function kindLabel(kind: NewsKind): string {
     case 'community':
       return '社区';
     case 'essay':
-      return '长文';
+      return '专栏';
     case 'flash':
       return '快讯';
   }
@@ -76,13 +77,13 @@ export function kindLabel(kind: NewsKind): string {
 export function kindIcon(kind: NewsKind): string {
   switch (kind) {
     case 'video':
-      return '▶';
+      return '视频';
     case 'community':
-      return '❝';
+      return '讨论';
     case 'essay':
-      return '§';
+      return '长文';
     case 'flash':
-      return '✦';
+      return '电讯';
   }
 }
 
@@ -95,7 +96,7 @@ export function platformLabel(p: NewsPlatform): string {
     case 'x':
       return 'X';
     case 'blog':
-      return '大师长文';
+      return '专栏';
     case 'hn':
       return 'Hacker News';
     case 'wallstreetcn':
@@ -103,60 +104,6 @@ export function platformLabel(p: NewsPlatform): string {
     default:
       return '精选';
   }
-}
-
-export function editorialPlateStyle(platform: NewsPlatform, kind: NewsKind): {
-  bg: string;
-  accent: string;
-  eyebrow: string;
-  monogram: string;
-} {
-  if (platform === 'x') {
-    return {
-      bg: 'linear-gradient(135deg, #161c1b 0%, #243330 60%, #102a27 100%)',
-      accent: '#d4b46f',
-      eyebrow: 'DISPATCH · X',
-      monogram: '𝕏',
-    };
-  }
-  if (platform === 'xueqiu') {
-    return {
-      bg: 'linear-gradient(135deg, #0d3b38 0%, #145852 60%, #1c6b61 100%)',
-      accent: '#e2c587',
-      eyebrow: 'COMMUNITY · 雪球',
-      monogram: '雪',
-    };
-  }
-  if (platform === 'hn') {
-    return {
-      bg: 'linear-gradient(135deg, #3b2615 0%, #6a3d17 60%, #8f531d 100%)',
-      accent: '#f3d2a2',
-      eyebrow: 'TECH · HN',
-      monogram: 'Y',
-    };
-  }
-  if (platform === 'wallstreetcn' || kind === 'flash') {
-    return {
-      bg: 'linear-gradient(135deg, #1b2838 0%, #263b52 60%, #163042 100%)',
-      accent: '#d4b46f',
-      eyebrow: 'WIRE · 宏观快讯',
-      monogram: '电',
-    };
-  }
-  if (platform === 'blog' || kind === 'essay') {
-    return {
-      bg: 'linear-gradient(135deg, #2d251b 0%, #4b3d2b 60%, #3d3121 100%)',
-      accent: '#e4c785',
-      eyebrow: 'ESSAY · 大师长文',
-      monogram: '§',
-    };
-  }
-  return {
-    bg: 'linear-gradient(135deg, #0f514a 0%, #18645b 60%, #0a3833 100%)',
-    accent: '#d4b46f',
-    eyebrow: 'CURATED · 精选',
-    monogram: '镜',
-  };
 }
 
 export function formatTimeShort(iso: string | undefined): string {
@@ -175,7 +122,7 @@ export function computeStreak(dates: string[]): number {
   if (!dates.length) return 0;
   const set = new Set(dates);
   const now = new Date();
-  let cur = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const cur = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const fmt = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -206,37 +153,32 @@ export function buildDailyBrief(globalSnap: GlobalSnapshot, newsSnap: NewsSnapsh
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   const lines: string[] = [
-    `【明镜理财 · 今日市场简报】${globalSnap.meta.latest_date}`,
+    `【明镜 · 今日市场简报】${globalSnap.meta.latest_date}`,
     '',
-    `▸ 全球双温度计`,
-    `  A股温度：${th.temperature.toFixed(1)}°（${th.regime}）· 股债收益差 ERP ${(globalSnap.erp.current * 100).toFixed(2)}%`,
-    `  美股情绪：${us.score.toFixed(0)} / 100（${us.regime}）`,
+    `A股温度：${th.temperature.toFixed(1)}°（${th.regime}）· 股债收益差 ERP ${(globalSnap.erp.current * 100).toFixed(2)}%（${Math.round(globalSnap.erp.percentile * 100)}%分位）`,
+    `美股情绪：${us.score.toFixed(0)} / 100（${us.regime}）`,
   ];
 
   if (globalSnap.margin) {
     lines.push(
-      `  两融余额：${fmtYi(globalSnap.margin.balance_yi, 0)}（近5日 ${globalSnap.margin.chg_5d_yi >= 0 ? '+' : ''}${fmtYi(globalSnap.margin.chg_5d_yi, 0)}）`,
+      `两融余额：${fmtYi(globalSnap.margin.balance_yi, 0)}（近5日 ${globalSnap.margin.chg_5d_yi >= 0 ? '+' : ''}${fmtYi(globalSnap.margin.chg_5d_yi, 0)}）`,
     );
   }
 
   if (keyAssets.length) {
-    lines.push('', `▸ 核心资产晴雨表`);
+    lines.push('', `核心资产`);
     keyAssets.forEach((a) => {
-      lines.push(`  ${a.name}：${fmtPrice(a.price)}（${fmtPct(a.change_1d, 2, true)}）`);
+      lines.push(`- ${a.name}：${fmtPrice(a.price)}（${fmtPct(a.change_1d, 2, true)}）`);
     });
   }
 
   if (picks.length) {
-    lines.push('', `▸ 今日降噪必看`);
+    lines.push('', `今日选读`);
     picks.forEach((it, idx) => {
-      lines.push(`  ${idx + 1}. [${platformLabel(it.platform)}] ${it.title_zh || it.title}`);
+      lines.push(`${idx + 1}. [${platformLabel(it.platform)}] ${it.title_zh || it.title}`);
     });
   }
 
-  lines.push(
-    '',
-    `数据仅供科普参考，不构成投资建议。`,
-    `完整版：https://wangqiuquan.github.io/wealth-compass-public/`,
-  );
+  lines.push('', `仅供研究参考，不构成投资建议。`, `https://wangqiuquan.github.io/wealth-compass-public/`);
   return lines.join('\n');
 }

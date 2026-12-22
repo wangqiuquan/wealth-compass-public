@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { NewsItem, TopicMeta } from '../types';
-import { editorialPlateStyle, fmtCompact, kindLabel, platformLabel } from '../format';
+import { fmtCompact, kindLabel, platformLabel } from '../format';
 
 interface Props {
   item: NewsItem | null;
@@ -48,42 +48,29 @@ export function ReaderDrawer({
   const body = item.body_excerpt_zh || item.summary_zh || item.body_excerpt || item.summary;
   const hasEn = Boolean(item.lang === 'en' && (item.title_zh || item.summary_zh));
   const isClip = item.id.startsWith('clip-');
-  const plate = editorialPlateStyle(item.platform, item.kind);
   const eng = item.engagement;
 
   return (
     <div className="drawer-mask" onClick={onClose} role="dialog" aria-modal="true" aria-label="精读抽屉">
       <div className="drawer-box" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-top">
-          <div className="chip-row wrap">
+          <div className="story-eyebrow-row">
+            <span className="accent-ink">{isClip ? '个人剪藏' : platformLabel(item.platform)}</span>
             {topic && (
-              <span className="pill" style={{ color: topic.color, background: `${topic.color}14`, borderColor: `${topic.color}36` }}>
-                {topic.label}
-              </span>
+              <>
+                <span className="sep">/</span>
+                <span>{topic.label}</span>
+              </>
             )}
-            <span className="pill dark">{platformLabel(item.platform)}</span>
-            <span className="pill">{kindLabel(item.kind)}</span>
-            {isClip && <span className="pill gold-pill">个人剪藏</span>}
+            <span className="sep">/</span>
+            <span>{kindLabel(item.kind)}</span>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">×</button>
         </div>
 
-        {item.thumbnail ? (
+        {item.thumbnail && (
           <div className="drawer-thumb-wrap">
             <img src={item.thumbnail} alt={item.title_zh || item.title} className="drawer-thumb" />
-          </div>
-        ) : (
-          <div className="editorial-plate drawer-plate" style={{ background: plate.bg }}>
-            <span className="plate-eyebrow" style={{ color: plate.accent }}>
-              {isClip ? 'PERSONAL CLIP · 我的剪藏' : plate.eyebrow}
-            </span>
-            <span className="plate-monogram" style={{ color: plate.accent }} aria-hidden="true">
-              {plate.monogram}
-            </span>
-            <div className="plate-foot">
-              <span>{item.source_name}</span>
-              {item.read_minutes ? <span className="mono">约 {item.read_minutes} 分钟阅读</span> : null}
-            </div>
           </div>
         )}
 
@@ -95,20 +82,20 @@ export function ReaderDrawer({
           <span>{item.published_date}</span>
           <span>·</span>
           <span>质量 {item.quality_score}</span>
-          {eng?.points ? <span>· ▲ {fmtCompact(eng.points)}</span> : null}
-          {eng?.likes ? <span>· ♥ {fmtCompact(eng.likes)}</span> : null}
-          {eng?.retweets ? <span>· ↻ {fmtCompact(eng.retweets)}</span> : null}
+          {item.read_minutes ? <span>· 约 {item.read_minutes} 分钟</span> : null}
+          {eng?.points ? <span>· {fmtCompact(eng.points)} 分</span> : null}
+          {eng?.likes ? <span>· {fmtCompact(eng.likes)} 赞</span> : null}
         </div>
 
         <div className="drawer-btns">
-          <a className="btn-primary" href={item.url} target="_blank" rel="noopener noreferrer">
-            {item.kind === 'video' ? '前往 YouTube 观看 ↗' : '前往原平台阅读 ↗'}
+          <a className="btn-ink" href={item.url} target="_blank" rel="noopener noreferrer">
+            {item.kind === 'video' ? '前往 YouTube 观看 →' : '阅读原文 →'}
           </a>
           <button type="button" className={`btn-soft ${isRead ? 'is-ok' : ''}`} onClick={() => onToggleRead(item.id)}>
-            {isRead ? '✓ 已读' : '标为已读'}
+            {isRead ? '已读' : '标为已读'}
           </button>
-          <button type="button" className={`btn-soft ${isFav ? 'is-gold' : ''}`} onClick={() => onToggleFav(item.id)}>
-            {isFav ? '★ 已收藏' : '☆ 收藏'}
+          <button type="button" className={`btn-soft ${isFav ? 'is-ok' : ''}`} onClick={() => onToggleFav(item.id)}>
+            {isFav ? '已收藏' : '收藏'}
           </button>
           {hasEn && (
             <button type="button" className={`btn-soft ${showOrig ? 'is-ok' : ''}`} onClick={() => setShowOrig((v) => !v)}>
@@ -123,7 +110,7 @@ export function ReaderDrawer({
         </div>
 
         {tks.length > 0 && (
-          <div className="drawer-section accent-bg">
+          <div className="drawer-section accent-rule">
             <strong>核心要点{item.takeaways_zh?.length ? '（中文译文）' : ''}</strong>
             <ul>
               {tks.map((t, i) => <li key={i}>{t}</li>)}
@@ -137,7 +124,7 @@ export function ReaderDrawer({
         </div>
 
         {showOrig && hasEn && (
-          <div className="drawer-section dashed">
+          <div className="drawer-section tinted">
             <strong>英文原文对照</strong>
             <p style={{ fontWeight: 600, marginBottom: 4 }}>{item.title}</p>
             <p>{item.body_excerpt || item.summary}</p>
@@ -145,11 +132,11 @@ export function ReaderDrawer({
         )}
 
         <div className="drawer-section">
-          <label htmlFor="wc-note"><strong>我的学习笔记</strong>（自动保存在浏览器本地，不上传）</label>
+          <label htmlFor="wc-note"><strong>阅读笔记</strong>（仅存于当前浏览器本地）</label>
           <textarea
             id="wc-note"
             rows={4}
-            placeholder="记下启发、待查问题或提醒自己的投资纪律…"
+            placeholder="记下启发、待核实问题或提醒自己的原则…"
             value={note}
             onChange={(e) => onChangeNote(item.id, e.target.value)}
           />
