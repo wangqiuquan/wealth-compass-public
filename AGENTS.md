@@ -1,0 +1,75 @@
+# 明镜 · 全球市场与个人理财日报 — 开发者与 Codex 协作约定
+
+本文件供后续开发（包括 Codex）自动读取，记录「明镜」当前稳定版本架构、审美红线、已踩过的技术坑和验收标准。
+
+## 1. 项目定位与隔离红线
+
+- **线上地址**：https://wangqiuquan.github.io/wealth-compass-public/
+- **Git 仓库**：https://github.com/wangqiuquan/wealth-compass-public（稳定基线标签：`v2.0-stable`，对应主提交 `98028a9`）
+- **部署形态**：纯静态 React + TypeScript + Vite 前端托管在 GitHub Pages，行情/研报/公告/新闻由浏览器直连公开 CORS 接口；每日快照与近 7 天全文由 GitHub Actions 自动更新。
+- **严格隔离**：所有修改仅限本目录 `apps/wealth-compass-public/` 内。**严禁**修改父目录 ETF 主仓库的任何 tracked 文件或其他子应用（`x-digest-public`、`ashare-thermometer-public`、`gv100-public`）。提交推送前必须确认父目录 `git status -s` 仅包含 `?? apps/`。
+- **合规红线**：仅做公开信息整理、研究分析与教育工具，不托管资金、不构成买卖推荐/荐股；**严禁绕过任何反爬或验证码挑战**（如 SiteGround `sg-captcha` 必须合规跳过）。
+
+## 2. 8 大导航与核心文件索引
+
+- **入口与路由**：`src/App.tsx`（Hash 路由：`#overview` / `#chart` / `#pro` / `#news` / `#markets` / `#stocks` / `#books` / `#tools`）
+- **类型与本地存储**：`src/types.ts`、`src/storage.ts`、`src/format.ts`
+- **实时数据服务层**：
+  - `src/services/eastmoney.ts`：腾讯主源 + 东财备源（搜索、实时报价、分时、日/周/月/分钟 K 线、`fetchFullKline` 上市至今分段全历史 K 线）、东财 F10 财报/现金流/分红、`zzshare` 全市场 5Y PE/PB、`fundgz` ETF 估净值，以及同花顺风格三合一实时接口（`fetchStockReports` / `fetchStockNotices` / `fetchStockNews`）。
+  - `src/services/analysis.ts`：均线/BOLL/MACD/RSI、技术体检、动态实时 5Y 估值分位、ETF 分析指标。
+  - `src/services/masters.ts`：深度财务健康（扣非/OCF/FCF/净现比/ROIC/杜邦三因子/真实股息率 vs 10Y国债/红黄绿排雷/估值价锚）、自定义买入价安全边际与盈亏比测算、6 大师（个股）与 3 大师（ETF）蒸馏会诊引擎及 4 档风格权重。
+  - `src/services/smc.ts`：LuxAlgo Smart Money Concepts（CC BY-NC-SA 4.0）TypeScript 中文汉化版。
+- **主要页面组件**：
+  - `src/components/ChartTerminalTab.tsx`：「看盘」（`lightweight-charts` v5.4.0，含「全部历史」、深度体检、6/3 大师圆桌、杜邦/分红、成本测算、同花顺研报/公告白话排雷/实时资讯 3 分页）。
+  - `src/components/ProChartTab.tsx`：「专业看盘」（懒加载 `klinecharts` v10.1.1，含画线、SMC、个人成本线、多图分屏、全历史 K 线、TradingView 盲测回放练习 + `¥100,000` 虚拟买卖计分板、右侧栏「SMC 解读 / 大师会诊 / 自选」）。
+  - `src/components/NewsHubTab.tsx`：「全网精选」（双轨切换：**每日深度精选**含「只看深度长文」开关 + **12 篇常驻大师文库与实战语录**）。
+  - `src/components/ReaderDrawer.tsx`：站内全文精读抽屉（`中文精读 / 逐段双语 / 英文原文`、`A-/A/A+` 字号、`宽屏`、7 天有效期提示、常驻文库与本地长文剪藏）。
+  - `src/components/ManualClipModal.tsx`：多平台剪藏（抖音/淘股吧/雪球/X/专栏，支持 20,000 字长文与 FxTwitter X 链接直抓）。
+  - `src/components/CompaniesTab.tsx`：「公司与价值」（50 家精选档案，集成零延迟大师初诊共识）。
+- **常驻知识库与样式**：
+  - `src/data/mastersLibrary.ts`：12 篇原创结构化深度精读（每篇 1,427–1,702 汉字，永久保存不受 7 天清理）。
+  - `src/styles.css`：全站暖白纸墨与深/浅看盘终端样式。
+- **后台自动更新管道（GitHub Actions）**：
+  - `scripts/update_news.py` + `scripts/sources.json` + `scripts/requirements.txt`（已接入 `trafilatura>=1.12.0` Apache-2.0 做长文干净正文抽取 + 橡树资本备忘录抓取 + 7 天内 `<600` 字符短水文过滤 + 1 对 1 段落中译）。
+  - `scripts/update_global.py` + `scripts/_ashare_core.py`：全球双温度计、15 项资产、24 只指数估值与 50 家核心企业快照。
+  - `.github/workflows/daily-update.yml`：每日北京时间 08:00 / 17:30 / 21:00 自动更新并提交 `public/data/global-snapshot.json`、`public/data/news-snapshot.json` 与 `public/data/articles`。
+
+## 3. 视觉与审美红线（禁止破坏）
+
+- **默认主题（报刊编辑风）**：暖白纸底 `#FAF8F4`、墨黑主字 `#141413`、暖灰辅助字 `#767168`、克制印泥朱红 `#8C2D19`；A 股涨跌语义保持红涨 `#B83227` / 绿跌 `#1B6B4F`。
+- **禁用模板化“AI 味”**：严禁滥用 Emoji、玻璃拟态胶囊、厚重阴影与大圆角卡片堆叠；统一使用 `0px`/`2px` 锐利边角、`2px` 粗墨线页眉与 `1px solid var(--rule)` 细分割线。
+- **专业看盘（`ProChartTab`）**：保留默认深色终端 `#141619` + 浅色切换双主题。
+- **移动端适配**：所有新布局必须在 `390px` 宽度下保持 **0px 横向溢出**。
+- **样式作用域提醒**：`ChartTerminalTab`（大师圆桌）与 `NewsHubTab`（大师文库）都存在 `.master-card`，新增样式注意限定父选择器（如 `.master-grid .master-card`）避免串样式。
+
+## 4. 关键技术避坑清单（修改前必读）
+
+1. **腾讯早期前复权负价**：`web.ifzq.gtimg.cn` 对高分红老白马（如 `600519` 2001 年）返回负的前复权价（如 `-339.715`）。`fetchFullKline` **绝不可用 `close > 0` 过滤**，只校验 `Number.isFinite(close)`，算涨跌幅分母用 `Math.abs(prevClose) > 1e-6`。模拟盘买入时若当前价 `<= 0`，提示用户切不复权/后复权。
+2. **EastMoney `datacenter` 字段陷阱**：`RPT_F10_FINANCE_MAINFINADATA` 的 `columns` 只要包含任意一个不存在的列名（例如曾踩坑的 `ZZCZZL`），接口会整包返回 `result: null`。新增列必须先实测！且 `JYXJLYYSR`（收现比）与 `NCO_NETPROFIT`（净现比）原值已是小数比率，**不要再除以 100**。
+3. **KLineChart v10.1.1 API 差异与回放零未来函数**：
+   - 使用 `setDataLoader` + `setSymbol` + `setPeriod`（不是旧版 `applyNewData`）；`tooltip.title` / `tooltip.legend`（不是 `tooltip.text`）。
+   - 回放步进用 `DataLoader.subscribeBar` callback 逐根追加避免闪屏与重置缩放；**每步只允许对可见切片 `fullBars.slice(0, replayIdx + 1)` 重算 `computeSmc`**，严禁泄漏未来 K 线或盲测日期（通过 `setFormatter({ formatDate })` 遮罩日期）。
+4. **7 天文章全文与内存控制**：
+   - 正文全文必须按篇拆分为 `public/data/articles/{id}.json`，首页只读轻量 `news-snapshot.json`，**切勿将全文塞回主快照**。
+   - `FULL_ARTICLE_RETENTION_DAYS = 7` 自动清理超期文件；需要永久保留的经典长文统一放 `src/data/mastersLibrary.ts`。
+   - 新增或修改 `scripts/update_news.py` 后若需保留已翻译内容，复用翻译缓存；`public/data/articles/` 总大小尽量保持 `< 1.5 MB`。
+5. **Windows PowerShell 5.1**：命令中禁止使用 `&&` 或 `||`，统一用 `;` 并检查 `$LASTEXITCODE`。
+
+## 5. 标准验收与发布流程
+
+1. **前端构建**：
+   ```powershell
+   npm run build   # 等价于 tsc --noEmit && vite build，必须 exit 0
+   ```
+   确保 `dist/data/articles/*.json` 被 Vite 原样复制。
+2. **改了数据抓取脚本时**：
+   ```powershell
+   python scripts/update_news.py
+   ```
+   检查 `public/data/articles/*.json` 无空段、无 HTML 残留、英文文章 `paragraphs_zh` 与 `paragraphs` 长度 100% 一致。
+3. **改了行情/研报/全历史 K 线时**：用 `esbuild` 打包相关 service 到临时目录（勿留在仓库）实测 `600519` / `600036` / `000002` / `510300` 真实响应。
+4. **提交与线上核验**：
+   - 仅在本目录 `apps/wealth-compass-public` 执行 `git add`、`git commit`、`git push origin main`。
+   - 核对父目录 `git status -s` 严格仅为 `?? apps/`。
+   - 等待约 55 秒后检查 `https://wangqiuquan.github.io/wealth-compass-public/` 及新生成的 JS/CSS/JSON 均返回 HTTP `200` 且 `index.html` 引用新哈希。
+   - 如遇到线上问题需要快速回退，可直接基于 `v2.0-stable` 标签恢复。
