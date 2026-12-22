@@ -1,0 +1,1329 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AreaSeries,
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  LineSeries,
+  LineStyle,
+  createChart,
+  type IChartApi,
+  type ISeriesApi,
+  type Time,
+} from 'lightweight-charts';
+import type { GlobalSnapshot, StockItem, WatchItem } from '../types';
+import type { TabKey } from '../App';
+import { chgClass, fmtNum, fmtPct, fmtYi, tempColor } from '../format';
+import {
+  fetchEtfNavEstimate,
+  fetchIntradayTrends,
+  fetchKline,
+  fetchLiveQuote,
+  fetchStockFinancials,
+  searchAShareAndEtf,
+  type EtfNavInfo,
+  type IntradayResult,
+  type KlineBar,
+  type LiveQuote,
+  type SearchCandidate,
+} from '../services/eastmoney';
+import {
+  buildEtfMetrics,
+  buildLiveStockAnalysis,
+  buildTechnicalDiagnosis,
+  calcBOLL,
+  calcMACD,
+  calcRSI,
+  calcSMA,
+  matchIndexForEtf,
+} from '../services/analysis';
+
+interface Props {
+  globalSnap: GlobalSnapshot;
+  initialTarget: WatchItem | null;
+  watchlist: WatchItem[];
+  darkMode: boolean;
+  onToggleDark: () => void;
+  onToggleWatch: (item: WatchItem) => void;
+  onJump: (tab: TabKey) => void;
+  onToast: (msg: string) => void;
+}
+
+type TimeframeKey = 'intraday' | '5' | '15' | '60' | '101' | '102' | '103';
+type SubPaneKey = 'macd' | 'rsi' | 'none';
+
+const TIMEFRAMES: { key: TimeframeKey; label: string; limit: number }[] = [
+  { key: 'intraday', label: '分时', limit: 242 },
+  { key: '5', label: '5分', limit: 240 },
+  { key: '15', label: '15分', limit: 240 },
+  { key: '60', label: '60分', limit: 240 },
+  { key: '101', label: '日K', limit: 420 },
+  { key: '102', label: '周K', limit: 260 },
+  { key: '103', label: '月K', limit: 180 },
+];
+
+const QUICK_PRESETS: WatchItem[] = [
+  { code: '600519', name: '贵州茅台', secid: '1.600519', exch: 'SH', isEtf: false },
+  { code: '300750', name: '宁德时代', secid: '0.300750', exch: 'SZ', isEtf: false },
+  { code: '600900', name: '长江电力', secid: '1.600900', exch: 'SH', isEtf: false },
+  { code: '510300', name: '沪深300ETF', secid: '1.510300', exch: 'SH', isEtf: true },
+  { code: '510880', name: '红利ETF', secid: '1.510880', exch: 'SH', isEtf: true },
+];
+
+const FIN_GLOSSARY = [
+  { k: '营收', v: '主营业务总收入' },
+  { k: 'YoY', v: '同比去年增减（红涨绿跌）' },
+  { k: 'ROE', v: '净资产回报率，>15% 较优' },
+  { k: '毛利率', v: '定价权与产品壁垒' },
+  { k: '净利率', v: '扣费后净留存比例' },
+  { k: '负债率', v: '实体公司 <45% 较稳健' },
+  { k: 'EPS', v: '每股摊薄净利润' },
+];
+
+function formatBarTime(t: Time, isIntraday: boolean): string {
+  if (typeof t === 'string') return t;
+  if (typeof t === 'number') {
+    const dt = new Date(t * 1000);
+    const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const da = String(dt.getUTCDate()).padStart(2, '0');
+    if (!isIntraday) return `${dt.getUTCFullYear()}-${mo}-${da}`;
+    const hh = String(dt.getUTCHours()).padStart(2, '0');
+    const mi = String(dt.getUTCMinutes()).padStart(2, '0');
+    return `${mo}-${da} ${hh}:${mi}`;
+  }
+  return '';
+}
+
+function PriceOrPeSvg({
+  pts,
+  bands,
+  usePe,
+  decimals,
+}: {
+  pts: { d: string; val: number; px: number; pe?: number | null }[];
+  bands: { p20: number; p50: number; p80: number };
+  usePe: boolean;
+  decimals: number;
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const chart = useMemo(() => {
+    if (pts.length < 2) return null;
+    const W = 680;
+    const H = 204;
+    const padL = 52;
+    const padR = 14;
+    const padT = 16;
+    const padB = 26;
+    const iW = W - padL - padR;
+    const iH = H - padT - padB;
+    const vals = pts.map((p) => p.val);
+    const bVals = [bands.p20, bands.p50, bands.p80].filter((x) => x > 0);
+    const minV = Math.max(0, Math.min(...vals, ...bVals) * 0.9);
+    const maxV = Math.max(...vals, ...bVals) * 1.08;
+    const span = Math.max(0.01, maxV - minV);
+    const xOf = (i: number) => padL + (i / (pts.length - 1)) * iW;
+    const yOf = (v: number) => padT + ((maxV - v) / span) * iH;
+    const lineD = vals.map((v, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i).toFixed(1)} ${yOf(v).toFixed(1)}`).join(' ');
+    const yTicks = [0, 0.33, 0.66, 1].map((t) => minV + t * span);
+    const xTicks = [0, Math.floor(pts.length * 0.5), pts.length - 1];
+    return { W, H, padL, padR, padT, iW, iH, xOf, yOf, lineD, yTicks, xTicks };
+  }, [pts, bands]);
+
+  if (!chart) return <div className="muted-sm">暂无足够 5 年历史序列</div>;
+  const active = hoverIdx !== null ? pts[hoverIdx] : pts[pts.length - 1];
+
+  return (
+    <div>
+      <div className="chart-bar-meta">
+        <div className="chart-readout mono">
+          <span><strong>{active.d}</strong></span>
+          {usePe ? (
+            <>
+              <span>PE <strong className="accent-ink">{fmtNum(active.val, 2)}</strong></span>
+              <span>股价 <strong>¥{active.px.toFixed(decimals)}</strong></span>
+            </>
+          ) : (
+            <span>价格 <strong className="accent-ink">¥{active.val.toFixed(decimals)}</strong></span>
+          )}
+        </div>
+        <div className="chart-legend mono">
+          <span>20分位({usePe ? bands.p20 : `¥${bands.p20}`})</span>
+          <span>中位({usePe ? bands.p50 : `¥${bands.p50}`})</span>
+          <span>80分位({usePe ? bands.p80 : `¥${bands.p80}`})</span>
+        </div>
+      </div>
+      <svg
+        viewBox={`0 0 ${chart.W} ${chart.H}`}
+        className="svg-chart"
+        style={{ width: '100%', height: 'auto', display: 'block', cursor: 'crosshair' }}
+        onMouseLeave={() => setHoverIdx(null)}
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((e.clientX - rect.left) / rect.width) * chart.W;
+          const t = (relX - chart.padL) / chart.iW;
+          setHoverIdx(Math.max(0, Math.min(pts.length - 1, Math.round(t * (pts.length - 1)))));
+        }}
+      >
+        {bands.p80 > bands.p20 && (
+          <rect
+            x={chart.padL}
+            y={chart.yOf(bands.p80)}
+            width={chart.iW}
+            height={Math.max(0, chart.yOf(bands.p20) - chart.yOf(bands.p80))}
+            fill="#F4F1EA"
+          />
+        )}
+        {chart.yTicks.map((v, i) => (
+          <g key={i}>
+            <line x1={chart.padL} y1={chart.yOf(v)} x2={chart.W - chart.padR} y2={chart.yOf(v)} stroke="#EAE5DC" strokeWidth="1" />
+            <text x={chart.padL - 7} y={chart.yOf(v) + 3.5} textAnchor="end" fontSize="10" fill="#767168" fontFamily="ui-monospace, monospace">
+              {usePe ? v.toFixed(0) : v.toFixed(decimals === 3 ? 2 : 0)}
+            </text>
+          </g>
+        ))}
+        {bands.p80 > 0 && <line x1={chart.padL} y1={chart.yOf(bands.p80)} x2={chart.W - chart.padR} y2={chart.yOf(bands.p80)} stroke="#8C2D19" strokeDasharray="4 4" strokeWidth="1" />}
+        {bands.p50 > 0 && <line x1={chart.padL} y1={chart.yOf(bands.p50)} x2={chart.W - chart.padR} y2={chart.yOf(bands.p50)} stroke="#9A9389" strokeDasharray="3 3" strokeWidth="1" />}
+        {bands.p20 > 0 && <line x1={chart.padL} y1={chart.yOf(bands.p20)} x2={chart.W - chart.padR} y2={chart.yOf(bands.p20)} stroke="#1B6B4F" strokeDasharray="4 4" strokeWidth="1" />}
+        <path d={chart.lineD} fill="none" stroke="#141413" strokeWidth="1.7" strokeLinejoin="round" />
+        {chart.xTicks.map((idx) => (
+          <text
+            key={idx}
+            x={chart.xOf(idx)}
+            y={chart.H - 7}
+            textAnchor={idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle'}
+            fontSize="10"
+            fill="#767168"
+            fontFamily="ui-monospace, monospace"
+          >
+            {pts[idx].d.slice(0, 7)}
+          </text>
+        ))}
+        {hoverIdx !== null && (
+          <g>
+            <line x1={chart.xOf(hoverIdx)} y1={chart.padT} x2={chart.xOf(hoverIdx)} y2={chart.padT + chart.iH} stroke="#8C2D19" strokeWidth="1" strokeDasharray="2 2" />
+            <circle cx={chart.xOf(hoverIdx)} cy={chart.yOf(active.val)} r="3.8" fill="#8C2D19" stroke="#FAF8F4" strokeWidth="1.5" />
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+}
+
+function RevProfitChart({ financials }: { financials: StockItem['financials'] }) {
+  const periods = [...financials].slice(0, 6).reverse();
+  if (!periods.length) return <div className="muted-sm">暂无财报数据</div>;
+  const W = 680;
+  const H = 192;
+  const padL = 50;
+  const padR = 14;
+  const padT = 18;
+  const padB = 34;
+  const iW = W - padL - padR;
+  const iH = H - padT - padB;
+  const maxVal = Math.max(1, ...periods.map((p) => Math.max(p.revenue_yi || 0, Math.abs(p.profit_yi || 0)))) * 1.15;
+  const slotW = iW / periods.length;
+  const barW = Math.min(28, slotW * 0.34);
+
+  return (
+    <div>
+      <div className="chart-bar-meta">
+        <span className="muted-sm">单位：亿（报告期累计营业收入与归母净利润）</span>
+        <div className="chart-legend">
+          <span><i className="leg-box" style={{ background: '#141413' }} />营业收入</span>
+          <span><i className="leg-box" style={{ background: '#8C2D19' }} />归母净利润</span>
+        </div>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="svg-chart" style={{ width: '100%', height: 'auto', display: 'block' }}>
+        {[0, 0.5, 1].map((t) => {
+          const y = padT + (1 - t) * iH;
+          const val = maxVal * t;
+          return (
+            <g key={t}>
+              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#EAE5DC" strokeWidth="1" />
+              <text x={padL - 7} y={y + 3.5} textAnchor="end" fontSize="10" fill="#767168" fontFamily="ui-monospace, monospace">
+                {val >= 10000 ? `${(val / 10000).toFixed(1)}万` : val.toFixed(0)}
+              </text>
+            </g>
+          );
+        })}
+        {periods.map((p, i) => {
+          const cx = padL + i * slotW + slotW / 2;
+          const revH = Math.max(2, ((p.revenue_yi || 0) / maxVal) * iH);
+          const profH = Math.max(2, (Math.max(0, p.profit_yi || 0) / maxVal) * iH);
+          return (
+            <g key={p.report_date}>
+              <rect x={cx - barW - 2} y={padT + iH - revH} width={barW} height={revH} fill="#141413" />
+              <rect x={cx + 2} y={padT + iH - profH} width={barW} height={profH} fill="#8C2D19" />
+              <text x={cx} y={H - 15} textAnchor="middle" fontSize="10" fill="#3A3835" fontFamily="ui-monospace, monospace">
+                {p.period.replace('20', "'")}
+              </text>
+              {p.profit_yoy !== null && (
+                <text x={cx} y={H - 2} textAnchor="middle" fontSize="9.5" fontWeight="600" fill={p.profit_yoy >= 0 ? '#B83227' : '#1B6B4F'} fontFamily="ui-monospace, monospace">
+                  利{p.profit_yoy >= 0 ? '+' : ''}{(p.profit_yoy * 100).toFixed(0)}%
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+export function ChartTerminalTab({
+  globalSnap,
+  initialTarget,
+  watchlist,
+  darkMode,
+  onToggleDark,
+  onToggleWatch,
+  onJump,
+  onToast,
+}: Props) {
+  const [target, setTarget] = useState<WatchItem>(() => initialTarget || watchlist[0] || QUICK_PRESETS[0]);
+  const [timeframe, setTimeframe] = useState<TimeframeKey>('101');
+  const [fqt, setFqt] = useState<0 | 1 | 2>(1);
+  const [showMA, setShowMA] = useState<{ ma5: boolean; ma20: boolean; ma60: boolean; ma250: boolean }>({
+    ma5: true,
+    ma20: true,
+    ma60: true,
+    ma250: false,
+  });
+  const [showBoll, setShowBoll] = useState(false);
+  const [showVol, setShowVol] = useState(true);
+  const [subPane, setSubPane] = useState<SubPaneKey>('macd');
+  const [sideTab, setSideTab] = useState<'watch' | 'tech'>('watch');
+
+  // Search box state
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<SearchCandidate[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [dropOpen, setDropOpen] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+
+  // Market data state
+  const [quote, setQuote] = useState<LiveQuote | null>(null);
+  const [bars, setBars] = useState<KlineBar[]>([]);
+  const [intraday, setIntraday] = useState<IntradayResult | null>(null);
+  const [dailyBars, setDailyBars] = useState<KlineBar[]>([]);
+  const [weeklyBars, setWeeklyBars] = useState<KlineBar[]>([]);
+  const [financials, setFinancials] = useState<StockItem['financials']>([]);
+  const [navInfo, setNavInfo] = useState<EtfNavInfo | null>(null);
+  const [loadingChart, setLoadingChart] = useState(true);
+  const [loadingAnalysis, setLoadingAnalysis] = useState(true);
+  const [chartErr, setChartErr] = useState<string | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{
+    label: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    pct: number;
+    vol: number;
+    avg?: number;
+  } | null>(null);
+
+  // Chart container refs
+  const mainChartEl = useRef<HTMLDivElement | null>(null);
+  const subChartEl = useRef<HTMLDivElement | null>(null);
+
+  // Sync external initialTarget (e.g. jump from CompaniesTab)
+  useEffect(() => {
+    if (initialTarget && initialTarget.secid !== target.secid) {
+      setTarget(initialTarget);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTarget?.secid]);
+
+  // Close search dropdown on outside click
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setDropOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+
+  // Debounced EastMoney search
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setHits([]);
+      setSearching(false);
+      return;
+    }
+    let alive = true;
+    setSearching(true);
+    const t = window.setTimeout(() => {
+      searchAShareAndEtf(q)
+        .then((res) => {
+          if (!alive) return;
+          setHits(res);
+          setDropOpen(true);
+        })
+        .catch(() => {
+          if (!alive) return;
+          setHits([]);
+        })
+        .finally(() => {
+          if (alive) setSearching(false);
+        });
+    }, 240);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [query]);
+
+  // Fetch symbol core data (quote, dailyBars, weeklyBars, financials or ETF nav)
+  useEffect(() => {
+    let alive = true;
+    setLoadingAnalysis(true);
+    setChartErr(null);
+    setQuote(null);
+    setDailyBars([]);
+    setWeeklyBars([]);
+    setFinancials([]);
+    setNavInfo(null);
+
+    Promise.all([
+      fetchLiveQuote(target.secid, target.isEtf),
+      fetchKline(target.secid, 101, 1, 280),
+      fetchKline(target.secid, 102, 1, 265),
+      target.isEtf ? fetchEtfNavEstimate(target.code) : fetchStockFinancials(target.code, target.exch).catch(() => []),
+    ])
+      .then(([q, dBars, wBars, extra]) => {
+        if (!alive) return;
+        setQuote(q);
+        setDailyBars(dBars);
+        setWeeklyBars(wBars);
+        if (target.isEtf) {
+          setNavInfo(extra as EtfNavInfo | null);
+        } else {
+          setFinancials(extra as StockItem['financials']);
+        }
+        setLoadingAnalysis(false);
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        setChartErr(e instanceof Error ? e.message : '行情数据暂不可用');
+        setLoadingAnalysis(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [target.secid, target.code, target.exch, target.isEtf]);
+
+  // Fetch active chart timeframe series
+  useEffect(() => {
+    let alive = true;
+    setLoadingChart(true);
+    setChartErr(null);
+    setHoverInfo(null);
+
+    if (timeframe === 'intraday') {
+      fetchIntradayTrends(target.secid)
+        .then((res) => {
+          if (!alive) return;
+          setIntraday(res);
+          setBars([]);
+          setLoadingChart(false);
+        })
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setChartErr(e instanceof Error ? e.message : '分时数据读取失败');
+          setLoadingChart(false);
+        });
+    } else {
+      const spec = TIMEFRAMES.find((x) => x.key === timeframe) || TIMEFRAMES[4];
+      fetchKline(target.secid, Number(spec.key), fqt, spec.limit)
+        .then((res) => {
+          if (!alive) return;
+          setBars(res);
+          setIntraday(null);
+          setLoadingChart(false);
+        })
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setChartErr(e instanceof Error ? e.message : 'K线数据读取失败');
+          setLoadingChart(false);
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [target.secid, timeframe, fqt]);
+
+  // Render TradingView lightweight-charts (main + optional MACD/RSI synced sub-pane)
+  useEffect(() => {
+    const el = mainChartEl.current;
+    if (!el) return;
+    if (timeframe === 'intraday' ? !intraday?.points.length : !bars.length) return;
+
+    const isIntradayBar = timeframe === 'intraday' || timeframe === '5' || timeframe === '15' || timeframe === '60';
+    const bg = darkMode ? '#141619' : '#FAF8F4';
+    const text = darkMode ? '#C8C5BC' : '#3A3835';
+    const grid = darkMode ? '#24272C' : '#EAE5DC';
+    const border = darkMode ? '#2E3238' : '#E4DFD5';
+    const upColor = darkMode ? '#E05248' : '#B83227';
+    const downColor = darkMode ? '#2E9D76' : '#1B6B4F';
+    const dec = quote?.decimals ?? (target.isEtf ? 3 : 2);
+
+    const chart: IChartApi = createChart(el, {
+      width: el.clientWidth,
+      height: 410,
+      layout: {
+        background: { type: ColorType.Solid, color: bg },
+        textColor: text,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: grid },
+        horzLines: { color: grid },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: darkMode ? '#6B7078' : '#8C2D19', width: 1, style: LineStyle.Dashed },
+        horzLine: { color: darkMode ? '#6B7078' : '#8C2D19', width: 1, style: LineStyle.Dashed },
+      },
+      rightPriceScale: { borderColor: border },
+      timeScale: {
+        borderColor: border,
+        timeVisible: isIntradayBar,
+        secondsVisible: false,
+      },
+      localization: {
+        timeFormatter: (t: Time) => formatBarTime(t, isIntradayBar),
+      },
+    });
+
+    let priceSeries: ISeriesApi<'Candlestick'> | ISeriesApi<'Area'>;
+    const barByTime = new Map<string | number, KlineBar>();
+    const ptByTime = new Map<number, IntradayResult['points'][number]>();
+
+    if (timeframe === 'intraday' && intraday) {
+      const pre = intraday.preClose || intraday.points[0].price;
+      const areaSeries = chart.addSeries(AreaSeries, {
+        lineColor: darkMode ? '#E6C98A' : '#141413',
+        topColor: darkMode ? 'rgba(230,201,138,0.20)' : 'rgba(20,20,19,0.10)',
+        bottomColor: 'rgba(20,20,19,0.01)',
+        lineWidth: 2,
+        priceFormat: { type: 'price', precision: dec, minMove: 1 / Math.pow(10, dec) },
+      });
+      areaSeries.setData(intraday.points.map((p) => ({ time: p.time as Time, value: p.price })));
+      priceSeries = areaSeries;
+
+      const avgSeries = chart.addSeries(LineSeries, {
+        color: '#9A5B13',
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      avgSeries.setData(intraday.points.map((p) => ({ time: p.time as Time, value: p.avgPrice })));
+
+      // Pre-close reference line
+      areaSeries.createPriceLine({
+        price: pre,
+        color: darkMode ? '#6B7078' : '#767168',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: '昨收',
+      });
+
+      if (showVol) {
+        const volSeries = chart.addSeries(HistogramSeries, {
+          priceFormat: { type: 'volume' },
+          priceScaleId: '',
+        });
+        volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+        volSeries.setData(
+          intraday.points.map((p, i) => {
+            const prevPx = i > 0 ? intraday.points[i - 1].price : pre;
+            return {
+              time: p.time as Time,
+              value: p.volume,
+              color: p.price >= prevPx ? `${upColor}77` : `${downColor}77`,
+            };
+          }),
+        );
+      }
+
+      intraday.points.forEach((p) => ptByTime.set(p.time, p));
+      chart.subscribeCrosshairMove((param) => {
+        if (!param.time || typeof param.time !== 'number') {
+          setHoverInfo(null);
+          return;
+        }
+        const pt = ptByTime.get(param.time);
+        if (!pt) return;
+        setHoverInfo({
+          label: pt.label.slice(5),
+          open: pre,
+          high: pt.price,
+          low: pt.price,
+          close: pt.price,
+          pct: pre > 0 ? pt.price / pre - 1 : 0,
+          vol: pt.volume,
+          avg: pt.avgPrice,
+        });
+      });
+    } else {
+      const candle = chart.addSeries(CandlestickSeries, {
+        upColor,
+        downColor,
+        borderUpColor: upColor,
+        borderDownColor: downColor,
+        wickUpColor: upColor,
+        wickDownColor: downColor,
+        priceFormat: { type: 'price', precision: dec, minMove: 1 / Math.pow(10, dec) },
+      });
+      candle.setData(
+        bars.map((b) => ({
+          time: b.time as Time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        })),
+      );
+      priceSeries = candle;
+      bars.forEach((b) => barByTime.set(b.time, b));
+
+      // Moving Averages
+      const maConfigs: [boolean, number, string][] = [
+        [showMA.ma5, 5, darkMode ? '#E5C07B' : '#9A5B13'],
+        [showMA.ma20, 20, darkMode ? '#61AFEF' : '#1D4E68'],
+        [showMA.ma60, 60, darkMode ? '#C678DD' : '#6B4272'],
+        [showMA.ma250, 250, darkMode ? '#E06C75' : '#8C2D19'],
+      ];
+      for (const [on, p, color] of maConfigs) {
+        if (!on) continue;
+        const pts = calcSMA(bars, p);
+        if (!pts.length) continue;
+        const s = chart.addSeries(LineSeries, {
+          color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        s.setData(pts.map((x) => ({ time: x.time as Time, value: x.value })));
+      }
+
+      // BOLL(20,2)
+      if (showBoll) {
+        const boll = calcBOLL(bars, 20, 2);
+        const bollColor = darkMode ? '#98C379' : '#5A554E';
+        const uS = chart.addSeries(LineSeries, { color: bollColor, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
+        const mS = chart.addSeries(LineSeries, { color: bollColor, lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const lS = chart.addSeries(LineSeries, { color: bollColor, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
+        uS.setData(boll.upper.map((x) => ({ time: x.time as Time, value: x.value })));
+        mS.setData(boll.mid.map((x) => ({ time: x.time as Time, value: x.value })));
+        lS.setData(boll.lower.map((x) => ({ time: x.time as Time, value: x.value })));
+      }
+
+      // Volume Histogram
+      if (showVol) {
+        const volSeries = chart.addSeries(HistogramSeries, {
+          priceFormat: { type: 'volume' },
+          priceScaleId: '',
+        });
+        volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
+        volSeries.setData(
+          bars.map((b) => ({
+            time: b.time as Time,
+            value: b.volume,
+            color: b.close >= b.open ? `${upColor}66` : `${downColor}66`,
+          })),
+        );
+      }
+
+      chart.subscribeCrosshairMove((param) => {
+        if (!param.time) {
+          setHoverInfo(null);
+          return;
+        }
+        const b = barByTime.get(param.time as string | number);
+        if (!b) return;
+        setHoverInfo({
+          label: b.label,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          pct: b.pctChg,
+          vol: b.volume,
+        });
+      });
+    }
+
+    // Secondary MACD / RSI synchronized chart
+    let subChart: IChartApi | null = null;
+    const subEl = subChartEl.current;
+    if (timeframe !== 'intraday' && subPane !== 'none' && subEl && bars.length > 2) {
+      subChart = createChart(subEl, {
+        width: subEl.clientWidth,
+        height: 150,
+        layout: {
+          background: { type: ColorType.Solid, color: bg },
+          textColor: text,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+          fontSize: 10.5,
+        },
+        grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+        crosshair: { mode: CrosshairMode.Normal },
+        rightPriceScale: { borderColor: border },
+        timeScale: { borderColor: border, timeVisible: isIntradayBar, secondsVisible: false },
+      });
+
+      if (subPane === 'macd') {
+        const macd = calcMACD(bars, 12, 26, 9, `${upColor}BB`, `${downColor}BB`);
+        const hS = subChart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false });
+        const difS = subChart.addSeries(LineSeries, { color: darkMode ? '#E5C07B' : '#141413', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const deaS = subChart.addSeries(LineSeries, { color: darkMode ? '#61AFEF' : '#8C2D19', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        hS.setData(macd.hist.map((x) => ({ time: x.time as Time, value: x.value, color: x.color })));
+        difS.setData(macd.dif.map((x) => ({ time: x.time as Time, value: x.value })));
+        deaS.setData(macd.dea.map((x) => ({ time: x.time as Time, value: x.value })));
+      } else {
+        const r6 = calcRSI(bars, 6);
+        const r12 = calcRSI(bars, 12);
+        const r24 = calcRSI(bars, 24);
+        const s6 = subChart.addSeries(LineSeries, { color: darkMode ? '#E5C07B' : '#141413', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const s12 = subChart.addSeries(LineSeries, { color: darkMode ? '#61AFEF' : '#1D4E68', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const s24 = subChart.addSeries(LineSeries, { color: darkMode ? '#E06C75' : '#8C2D19', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        s6.setData(r6.map((x) => ({ time: x.time as Time, value: x.value })));
+        s12.setData(r12.map((x) => ({ time: x.time as Time, value: x.value })));
+        s24.setData(r24.map((x) => ({ time: x.time as Time, value: x.value })));
+        s12.createPriceLine({ price: 70, color: `${upColor}88`, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+        s12.createPriceLine({ price: 30, color: `${downColor}88`, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+      }
+
+      // Sync visible logical range bidirectionally
+      let syncing = false;
+      chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+        if (syncing || !range || !subChart) return;
+        syncing = true;
+        subChart.timeScale().setVisibleLogicalRange(range);
+        syncing = false;
+      });
+      subChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+        if (syncing || !range) return;
+        syncing = true;
+        chart.timeScale().setVisibleLogicalRange(range);
+        syncing = false;
+      });
+    }
+
+    // Default visible zoom (recent ~120 bars for daily/intraday)
+    if (bars.length > 120 && timeframe !== 'intraday') {
+      chart.timeScale().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 3 });
+    } else {
+      chart.timeScale().fitContent();
+    }
+    void priceSeries;
+
+    const ro = new ResizeObserver(() => {
+      if (mainChartEl.current) chart.applyOptions({ width: mainChartEl.current.clientWidth });
+      if (subChart && subChartEl.current) subChart.applyOptions({ width: subChartEl.current.clientWidth });
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      if (subChart) subChart.remove();
+    };
+  }, [bars, intraday, timeframe, darkMode, showMA, showBoll, showVol, subPane, quote?.decimals, target.isEtf]);
+
+  // Derived analyses
+  const curatedMatch = useMemo(
+    () => (!target.isEtf ? globalSnap.stocks.find((s) => s.code === target.code) ?? null : null),
+    [globalSnap.stocks, target.code, target.isEtf],
+  );
+  const techDiag = useMemo(() => buildTechnicalDiagnosis(dailyBars, quote), [dailyBars, quote]);
+  const liveStockAnalysis = useMemo(
+    () => (quote && !target.isEtf ? buildLiveStockAnalysis(quote, financials, weeklyBars, curatedMatch) : null),
+    [quote, target.isEtf, financials, weeklyBars, curatedMatch],
+  );
+  const matchedIndex = useMemo(
+    () => (target.isEtf ? matchIndexForEtf(target.code, quote?.name || target.name, globalSnap.indices) : null),
+    [target.isEtf, target.code, target.name, quote?.name, globalSnap.indices],
+  );
+  const etfMetrics = useMemo(
+    () => (quote && target.isEtf ? buildEtfMetrics(quote, weeklyBars, dailyBars, navInfo, matchedIndex) : null),
+    [quote, target.isEtf, weeklyBars, dailyBars, navInfo, matchedIndex],
+  );
+
+  const isWatched = watchlist.some((w) => w.secid === target.secid);
+  const dec = quote?.decimals ?? (target.isEtf ? 3 : 2);
+  const displayName = quote?.name || target.name;
+  const activeBar = hoverInfo
+    ? hoverInfo
+    : quote
+    ? {
+        label: '最新报价',
+        open: quote.open,
+        high: quote.high,
+        low: quote.low,
+        close: quote.price,
+        pct: quote.changePct,
+        vol: quote.volume,
+      }
+    : null;
+
+  const selectCandidate = (item: WatchItem) => {
+    setTarget(item);
+    setQuery('');
+    setHits([]);
+    setDropOpen(false);
+    window.location.hash = `chart/${item.code}`;
+  };
+
+  // Channel series for bottom SVG
+  const hasCuratedPe = Boolean(
+    curatedMatch && curatedMatch.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 2,
+  );
+  const channelPts = useMemo(() => {
+    if (hasCuratedPe && curatedMatch) {
+      return curatedMatch.val_series
+        .filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200)
+        .map((p) => ({ d: p.d, val: p.pe as number, px: p.px }));
+    }
+    return weeklyBars.map((b) => ({ d: String(b.time), val: b.close, px: b.close }));
+  }, [hasCuratedPe, curatedMatch, weeklyBars]);
+
+  const channelBands = hasCuratedPe && curatedMatch
+    ? curatedMatch.pe_bands
+    : target.isEtf && etfMetrics
+    ? etfMetrics.bands
+    : liveStockAnalysis?.priceBands || { p20: 0, p50: 0, p80: 0 };
+
+  return (
+    <div className={`editorial-flow chart-terminal ${darkMode ? 'is-dark' : ''}`}>
+      {/* Top Search & Live Quote Header */}
+      <section className="chart-header-bar">
+        <div className="chart-search-wrap" ref={searchBoxRef}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (hits.length > 0) selectCandidate(hits[0]);
+            }}
+          >
+            <input
+              type="search"
+              className="input chart-search-input"
+              placeholder="搜索任意 A 股或场内 ETF（如 600519 / 000002 / 510300 / 宁德时代）…"
+              value={query}
+              onFocus={() => { if (hits.length) setDropOpen(true); }}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </form>
+          {dropOpen && (query.trim().length > 0) && (
+            <div className="search-dropdown">
+              {searching && <div className="search-empty muted-sm">正在搜索…</div>}
+              {!searching && hits.length === 0 && <div className="search-empty muted-sm">未找到匹配的 A 股或场内 ETF</div>}
+              {hits.map((h) => (
+                <button
+                  key={h.secid}
+                  type="button"
+                  className="search-option"
+                  onClick={() => selectCandidate({ code: h.code, name: h.name, secid: h.secid, exch: h.exch, isEtf: h.isEtf })}
+                >
+                  <span className="search-opt-name">
+                    <strong>{h.name}</strong>
+                    <span className="mono muted-sm">{h.code}</span>
+                  </span>
+                  <span className={`search-type ${h.isEtf ? 'is-etf' : ''}`}>{h.typeLabel}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="chart-quick-row">
+          <span className="muted-sm">热门：</span>
+          {QUICK_PRESETS.map((p) => (
+            <button
+              key={p.secid}
+              type="button"
+              className={`text-tab ${target.secid === p.secid ? 'active' : ''}`}
+              onClick={() => selectCandidate(p)}
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+
+        <div className="chart-symbol-banner">
+          <div className="chart-sym-left">
+            <div className="story-eyebrow-row">
+              <span className="accent-ink">{target.isEtf ? '场内 ETF' : quote?.sector || 'A股个股'}</span>
+              <span className="sep">/</span>
+              <span className="mono">{target.exch}.{target.code}</span>
+              {curatedMatch && (
+                <>
+                  <span className="sep">/</span>
+                  <span>明镜 50 家精选档案</span>
+                </>
+              )}
+            </div>
+            <h1 className="chart-sym-title">{displayName}</h1>
+          </div>
+
+          <div className="chart-sym-price-row">
+            {quote ? (
+              <div className="chart-live-quote">
+                <span className={`chart-big-px mono ${chgClass(quote.changePct)}`}>
+                  {quote.price.toFixed(dec)}
+                </span>
+                <span className={`chart-big-chg mono ${chgClass(quote.changePct)}`}>
+                  {quote.changeAmt >= 0 ? '+' : ''}{quote.changeAmt.toFixed(dec)} ({fmtPct(quote.changePct, 2, true)})
+                </span>
+              </div>
+            ) : (
+              <span className="muted-sm mono">报价读取中…</span>
+            )}
+            <div className="chart-sym-actions">
+              <button
+                type="button"
+                className={`btn-soft ${isWatched ? 'is-ok' : ''}`}
+                onClick={() => {
+                  onToggleWatch({ code: target.code, name: displayName, secid: target.secid, exch: target.exch, isEtf: target.isEtf });
+                  onToast(isWatched ? `已移除自选 ${displayName}` : `已加入自选 ${displayName}`);
+                }}
+              >
+                {isWatched ? '已自选' : '加自选'}
+              </button>
+              <button type="button" className="btn-soft" onClick={onToggleDark}>
+                {darkMode ? '浅色报刊' : '深色看盘'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Middle TradingView-Style Chart Workspace */}
+      <section className="chart-workspace">
+        <div className="chart-main-col">
+          {/* Toolbar: Timeframe / Adjustment / Overlays / Sub-pane */}
+          <div className="chart-toolbar">
+            <div className="chart-tool-group">
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf.key}
+                  type="button"
+                  className={`tf-btn ${timeframe === tf.key ? 'active' : ''}`}
+                  onClick={() => setTimeframe(tf.key)}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+
+            {timeframe !== 'intraday' && (
+              <div className="chart-tool-group">
+                <select
+                  className="chart-mini-select"
+                  value={fqt}
+                  onChange={(e) => setFqt(Number(e.target.value) as 0 | 1 | 2)}
+                  aria-label="复权口径"
+                >
+                  <option value={1}>前复权</option>
+                  <option value={0}>不复权</option>
+                  <option value={2}>后复权</option>
+                </select>
+                {(['ma5', 'ma20', 'ma60', 'ma250'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`ind-btn mono ${showMA[k] ? 'active' : ''}`}
+                    onClick={() => setShowMA((prev) => ({ ...prev, [k]: !prev[k] }))}
+                  >
+                    {k.toUpperCase()}
+                  </button>
+                ))}
+                <button type="button" className={`ind-btn mono ${showBoll ? 'active' : ''}`} onClick={() => setShowBoll((v) => !v)}>
+                  BOLL
+                </button>
+                <button type="button" className={`ind-btn ${showVol ? 'active' : ''}`} onClick={() => setShowVol((v) => !v)}>
+                  量
+                </button>
+                <span className="tool-sep" />
+                {(['macd', 'rsi', 'none'] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    className={`ind-btn mono ${subPane === sp ? 'active' : ''}`}
+                    onClick={() => setSubPane(sp)}
+                  >
+                    {sp === 'none' ? '关副图' : sp.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* OHLCV Readout Strip */}
+          {activeBar && (
+            <div className="ohlcv-strip mono">
+              <span>{activeBar.label}</span>
+              <span>开 <strong>{activeBar.open.toFixed(dec)}</strong></span>
+              <span>高 <strong className="up">{activeBar.high.toFixed(dec)}</strong></span>
+              <span>低 <strong className="down">{activeBar.low.toFixed(dec)}</strong></span>
+              <span>收 <strong className={chgClass(activeBar.pct)}>{activeBar.close.toFixed(dec)}</strong></span>
+              <span className={chgClass(activeBar.pct)}>{fmtPct(activeBar.pct, 2, true)}</span>
+              <span>量 <strong>{activeBar.vol >= 10000 ? `${(activeBar.vol / 10000).toFixed(1)}万手` : `${activeBar.vol.toFixed(0)}手`}</strong></span>
+              {activeBar.avg !== undefined && <span>均价 <strong>{activeBar.avg.toFixed(dec)}</strong></span>}
+            </div>
+          )}
+
+          {/* Chart Canvases */}
+          <div className="chart-canvas-shell">
+            {loadingChart && <div className="chart-overlay muted-sm mono">正在加载实时 K 线…</div>}
+            {chartErr && !loadingChart && <div className="chart-overlay chart-err">{chartErr}</div>}
+            <div ref={mainChartEl} className="chart-canvas-wrap" />
+            {timeframe !== 'intraday' && subPane !== 'none' && (
+              <div className="chart-sub-section">
+                <span className="chart-sub-label mono">
+                  {subPane === 'macd' ? 'MACD (12, 26, 9)' : 'RSI (6 / 12 / 24)'}
+                </span>
+                <div ref={subChartEl} className="chart-sub-wrap" />
+              </div>
+            )}
+          </div>
+          <div className="chart-foot-note muted-sm">
+            数据源：东方财富实时行情（纯浏览器直连，支持滚轮缩放与拖拽平移；仅供学习研究，不构成投资建议）。
+          </div>
+        </div>
+
+        {/* Right Sidebar: Watchlist / Plain-Chinese Technical Diagnosis */}
+        <aside className="chart-side-col">
+          <div className="side-tab-bar">
+            <button type="button" className={`side-tab ${sideTab === 'watch' ? 'active' : ''}`} onClick={() => setSideTab('watch')}>
+              自选列表 ({watchlist.length})
+            </button>
+            <button type="button" className={`side-tab ${sideTab === 'tech' ? 'active' : ''}`} onClick={() => setSideTab('tech')}>
+              技术体检
+            </button>
+          </div>
+
+          {sideTab === 'watch' ? (
+            <div className="watch-list">
+              {watchlist.map((w) => {
+                const isActive = w.secid === target.secid;
+                return (
+                  <button
+                    key={w.secid}
+                    type="button"
+                    className={`watch-row ${isActive ? 'active' : ''}`}
+                    onClick={() => selectCandidate(w)}
+                  >
+                    <span className="watch-row-name">
+                      <strong>{w.name}</strong>
+                      <small className="mono muted-sm">{w.code}</small>
+                    </span>
+                    <span className={`search-type ${w.isEtf ? 'is-etf' : ''}`}>{w.isEtf ? 'ETF' : w.exch}</span>
+                  </button>
+                );
+              })}
+              <p className="watch-tip muted-sm">
+                在上方搜索任意 A 股或场内 ETF，点击「加自选」即可永久保存至此列表（仅存本地浏览器）。
+              </p>
+            </div>
+          ) : (
+            <div className="tech-diag-list">
+              <div className="tech-headline">{techDiag.headline}</div>
+              {techDiag.cards.map((c) => (
+                <div key={c.label} className="tech-card">
+                  <div className="diag-top">
+                    <strong>{c.label}</strong>
+                    <span className={`signal-tag tone-${c.tone}`}>{c.badge}</span>
+                  </div>
+                  <p>{c.text}</p>
+                </div>
+              ))}
+              {techDiag.cards.length === 0 && <div className="muted-sm">正在计算技术面指标…</div>}
+            </div>
+          )}
+        </aside>
+      </section>
+
+      {/* Bottom Full-Width Plain-Chinese Fundamental / ETF Dashboard */}
+      <section className="editorial-section chart-analysis-panel">
+        <div className="section-head">
+          <div>
+            <span className="eyebrow">{target.isEtf ? 'ETF ANALYSIS DASHBOARD' : 'FUNDAMENTAL RESEARCH SHEET'}</span>
+            <h2 className="section-title">
+              {displayName} · {target.isEtf ? 'ETF 专属大白话分析看板' : '全面大白话体检与财报看板'}
+            </h2>
+          </div>
+          {!target.isEtf && curatedMatch && (
+            <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>
+              查看全部 50 家精选档案 →
+            </button>
+          )}
+        </div>
+
+        {loadingAnalysis && !quote ? (
+          <div className="empty-box">正在加载基本面与历史位置数据…</div>
+        ) : target.isEtf && etfMetrics && quote ? (
+          /* ================= ETF DEDICATED DASHBOARD ================= */
+          <div className="sheet-flow">
+            {/* KPI Ledger */}
+            <div className="kpi-ledger-6">
+              <div>
+                <span>最新价</span>
+                <strong className="mono">¥{quote.price.toFixed(dec)}</strong>
+              </div>
+              <div>
+                <span>日成交额</span>
+                <strong className="mono">{quote.amountYi >= 1 ? `${quote.amountYi.toFixed(2)}亿` : `${(quote.amountYi * 10000).toFixed(0)}万`}</strong>
+              </div>
+              <div>
+                <span>规模参考</span>
+                <strong className="mono">{quote.marketCapYi ? fmtYi(quote.marketCapYi) : '—'}</strong>
+              </div>
+              <div>
+                <span>估算溢折率</span>
+                <strong className={`mono ${etfMetrics.premiumRate !== null && etfMetrics.premiumRate > 0.01 ? 'up' : etfMetrics.premiumRate !== null && etfMetrics.premiumRate < -0.003 ? 'down' : ''}`}>
+                  {etfMetrics.premiumRate !== null ? fmtPct(etfMetrics.premiumRate, 2, true) : '—'}
+                </strong>
+              </div>
+              <div>
+                <span>近1年最大回撤</span>
+                <strong className="mono down">{etfMetrics.mdd1y !== null ? fmtPct(etfMetrics.mdd1y, 1) : '—'}</strong>
+              </div>
+              <div>
+                <span>5年价格位置</span>
+                <strong className="mono" style={{ color: tempColor(etfMetrics.price5yPct !== null ? etfMetrics.price5yPct * 100 : null) }}>
+                  {etfMetrics.price5yPct !== null ? `${(etfMetrics.price5yPct * 100).toFixed(0)}%` : '—'}
+                </strong>
+              </div>
+            </div>
+
+            {/* Matched Index Valuation Banner */}
+            {matchedIndex && (
+              <div className="sheet-thesis">
+                <p>
+                  <strong>跟踪指数估值联动（{matchedIndex.name} · {matchedIndex.code}）：</strong>
+                  当前 PE <span className="mono"><strong>{fmtNum(matchedIndex.pe, 1)}</strong></span>
+                  （历史分位 <span className="mono" style={{ color: tempColor(matchedIndex.pe_pct !== null ? matchedIndex.pe_pct * 100 : null) }}><strong>{matchedIndex.pe_pct !== null ? `${(matchedIndex.pe_pct * 100).toFixed(1)}%` : '—'}</strong></span>），
+                  PB <span className="mono"><strong>{fmtNum(matchedIndex.pb, 2)}</strong></span>
+                  （分位 <span className="mono">{matchedIndex.pb_pct !== null ? `${(matchedIndex.pb_pct * 100).toFixed(1)}%` : '—'}</span>），
+                  股息率 <span className="mono"><strong>{matchedIndex.dividend_yield ? `${(matchedIndex.dividend_yield > 1 ? matchedIndex.dividend_yield : matchedIndex.dividend_yield * 100).toFixed(2)}%` : '—'}</strong></span>。
+                </p>
+              </div>
+            )}
+
+            {/* 4-Card ETF Diagnosis */}
+            <div className="sheet-section">
+              <div className="sheet-sec-head">
+                <h3>四维大白话体检</h3>
+                <span className="muted-sm">用常识看懂溢折价、流动性、波动与定投位置</span>
+              </div>
+              <div className="diag-ledger-4">
+                {etfMetrics.diagnosis.map((d) => (
+                  <div key={d.label} className="diag-ledger-cell">
+                    <div className="diag-top">
+                      <strong>{d.label}</strong>
+                      <span className={`signal-tag tone-${d.tone}`}>{d.badge}</span>
+                    </div>
+                    <p>{d.text}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="sheet-verdict">
+                <strong>客观观察：</strong>{etfMetrics.actionHint}
+              </p>
+            </div>
+
+            {/* Stage Returns & Risk Ledger */}
+            <div className="kpi-ledger-4">
+              <div>
+                <span>近 1 年涨跌</span>
+                <strong className={`mono ${chgClass(etfMetrics.ret1y)}`}>{etfMetrics.ret1y !== null ? fmtPct(etfMetrics.ret1y, 1, true) : '—'}</strong>
+                <small>不含分红再投</small>
+              </div>
+              <div>
+                <span>近 3 年涨跌</span>
+                <strong className={`mono ${chgClass(etfMetrics.ret3y)}`}>{etfMetrics.ret3y !== null ? fmtPct(etfMetrics.ret3y, 1, true) : '—'}</strong>
+                <small>最大回撤 {etfMetrics.mdd3y !== null ? fmtPct(etfMetrics.mdd3y, 1) : '—'}</small>
+              </div>
+              <div>
+                <span>近 5 年涨跌</span>
+                <strong className={`mono ${chgClass(etfMetrics.ret5y)}`}>{etfMetrics.ret5y !== null ? fmtPct(etfMetrics.ret5y, 1, true) : '—'}</strong>
+                <small>区间样本 {weeklyBars.length} 周</small>
+              </div>
+              <div>
+                <span>年化波动率</span>
+                <strong className="mono">{etfMetrics.volAnn !== null ? fmtPct(etfMetrics.volAnn, 1) : '—'}</strong>
+                <small>{navInfo?.nav ? `昨日净值 ${navInfo.nav.toFixed(4)}` : '未返回实时估净值'}</small>
+              </div>
+            </div>
+
+            {/* 5-Year Price Channel */}
+            <div className="sheet-section">
+              <div className="sheet-sec-head">
+                <h3>5 年价格位置通道（前复权周线）</h3>
+                <span className="muted-sm">灰带为 20–80 分位区间，越靠下越便宜</span>
+              </div>
+              <PriceOrPeSvg pts={channelPts} bands={channelBands} usePe={false} decimals={dec} />
+            </div>
+          </div>
+        ) : quote && liveStockAnalysis ? (
+          /* ================= STOCK FULL ANALYSIS DASHBOARD ================= */
+          <div className="sheet-flow">
+            {/* Curated One-Liner & Moat if in top 50 */}
+            {(curatedMatch?.one_liner || curatedMatch?.moat) && (
+              <div className="sheet-thesis">
+                {curatedMatch.one_liner && <p><strong>一句话看懂：</strong>{curatedMatch.one_liner}</p>}
+                {curatedMatch.moat && <p><strong>核心护城河：</strong>{curatedMatch.moat}</p>}
+              </div>
+            )}
+
+            {/* 4-Dimension Plain-Chinese Diagnosis */}
+            <div className="sheet-section">
+              <div className="sheet-sec-head">
+                <h3>四维白话体检</h3>
+                <span className="muted-sm">
+                  {liveStockAnalysis.tags.length > 0 ? liveStockAnalysis.tags.join(' · ') : '把枯燥财报翻译成大白话（仅供参考）'}
+                </span>
+              </div>
+              <div className="diag-ledger-4">
+                {[
+                  ['贵不贵？', liveStockAnalysis.diagnosis.valuation_badge, liveStockAnalysis.diagnosis.valuation_tone, liveStockAnalysis.diagnosis.valuation_text],
+                  ['赚不赚钱？', liveStockAnalysis.diagnosis.profit_badge, liveStockAnalysis.diagnosis.profit_tone, liveStockAnalysis.diagnosis.profit_text],
+                  ['增不增长？', liveStockAnalysis.diagnosis.growth_badge, liveStockAnalysis.diagnosis.growth_tone, liveStockAnalysis.diagnosis.growth_text],
+                  ['稳不稳？', liveStockAnalysis.diagnosis.safety_badge, liveStockAnalysis.diagnosis.safety_tone, liveStockAnalysis.diagnosis.safety_text],
+                ].map(([q, b, t, txt]) => (
+                  <div key={q} className="diag-ledger-cell">
+                    <div className="diag-top">
+                      <strong>{q}</strong>
+                      <span className={`signal-tag tone-${t}`}>{b}</span>
+                    </div>
+                    <p>{txt}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="sheet-verdict">
+                <strong>客观观察：</strong>{liveStockAnalysis.diagnosis.action_hint}
+              </p>
+            </div>
+
+            {/* 6 KPI Ledger */}
+            <div className="kpi-ledger-6">
+              <div>
+                <span>总市值</span>
+                <strong className="mono">{quote.marketCapYi ? fmtYi(quote.marketCapYi) : '—'}</strong>
+              </div>
+              <div>
+                <span>{curatedMatch?.pe_5y_pct !== null && curatedMatch?.pe_5y_pct !== undefined ? 'PE (5Y分位)' : 'PE-TTM'}</span>
+                <strong className="mono">
+                  {fmtNum(quote.peTtm, 1)}
+                  {curatedMatch?.pe_5y_pct !== null && curatedMatch?.pe_5y_pct !== undefined && (
+                    <small style={{ color: tempColor(curatedMatch.pe_5y_pct * 100) }}> ({(curatedMatch.pe_5y_pct * 100).toFixed(0)}%)</small>
+                  )}
+                </strong>
+              </div>
+              <div>
+                <span>5年股价位置</span>
+                <strong className="mono" style={{ color: tempColor(liveStockAnalysis.price5yPct !== null ? liveStockAnalysis.price5yPct * 100 : null) }}>
+                  {liveStockAnalysis.price5yPct !== null ? `${(liveStockAnalysis.price5yPct * 100).toFixed(0)}%` : '—'}
+                </strong>
+              </div>
+              <div>
+                <span>PB-MRQ</span>
+                <strong className="mono">{fmtNum(quote.pbMrq, 2)}</strong>
+              </div>
+              <div>
+                <span>年化 ROE</span>
+                <strong className="mono">{fmtPct(liveStockAnalysis.annRoe, 1)}</strong>
+              </div>
+              <div>
+                <span>参考综合分</span>
+                <strong className="mono accent-ink">{liveStockAnalysis.refScore.toFixed(1)}</strong>
+              </div>
+            </div>
+
+            {/* 5Y Valuation or Price Channel */}
+            <div className="sheet-section">
+              <div className="sheet-sec-head">
+                <h3>{hasCuratedPe ? '5 年 PE-TTM 估值通道' : '5 年股价位置通道（前复权周线）'}</h3>
+                <span className="muted-sm">灰带为 20–80 分位区间</span>
+              </div>
+              <PriceOrPeSvg pts={channelPts} bands={channelBands} usePe={hasCuratedPe} decimals={dec} />
+            </div>
+
+            {/* 6-Period Revenue & Profit Bar Chart */}
+            <div className="sheet-section">
+              <div className="sheet-sec-head">
+                <h3>近 6 期营业收入与归母净利润</h3>
+                <span className="muted-sm">黑柱为营收 · 朱红柱为净利</span>
+              </div>
+              <RevProfitChart financials={financials} />
+            </div>
+
+            {/* 8-Period F10 Financial Table */}
+            <div className="sheet-section">
+              <div className="sheet-sec-head">
+                <h3>近 8 期核心财报明细</h3>
+                <span className="muted-sm">东方财富 F10 实时直取</span>
+              </div>
+              <div className="fin-glossary-line">
+                {FIN_GLOSSARY.map((it) => (
+                  <span key={it.k}><strong>{it.k}：</strong>{it.v}</span>
+                ))}
+              </div>
+              <div className="table-scroll">
+                <table className="data-table compact">
+                  <thead>
+                    <tr>
+                      <th>报告期</th>
+                      <th className="num">营收(亿)</th>
+                      <th className="num">营收YoY</th>
+                      <th className="num">净利(亿)</th>
+                      <th className="num">净利YoY</th>
+                      <th className="num">ROE</th>
+                      <th className="num">毛利率</th>
+                      <th className="num">净利率</th>
+                      <th className="num">负债率</th>
+                      <th className="num">EPS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {financials.map((f) => (
+                      <tr key={f.report_date}>
+                        <td className="mono"><strong>{f.period}</strong></td>
+                        <td className="num mono">{fmtNum(f.revenue_yi, 1)}</td>
+                        <td className={`num mono ${chgClass(f.revenue_yoy)}`}>{fmtPct(f.revenue_yoy, 1, true)}</td>
+                        <td className="num mono">{fmtNum(f.profit_yi, 1)}</td>
+                        <td className={`num mono ${chgClass(f.profit_yoy)}`}>{fmtPct(f.profit_yoy, 1, true)}</td>
+                        <td className="num mono">{fmtPct(f.roe, 1)}</td>
+                        <td className="num mono">{fmtPct(f.gross_margin, 1)}</td>
+                        <td className="num mono">{fmtPct(f.net_margin, 1)}</td>
+                        <td className="num mono">{fmtPct(f.debt_ratio, 1)}</td>
+                        <td className="num mono">{fmtNum(f.eps, 2)}</td>
+                      </tr>
+                    ))}
+                    {financials.length === 0 && (
+                      <tr>
+                        <td colSpan={10} className="muted-sm" style={{ textAlign: 'center', padding: 20 }}>
+                          暂未获取到该标的 F10 财报数据
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}

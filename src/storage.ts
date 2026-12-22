@@ -1,7 +1,17 @@
-import type { NewsItem, UserState } from './types';
+import type { NewsItem, UserState, WatchItem } from './types';
 import { computeStreak, todayDateKey } from './format';
 
 const KEY = 'wealth_compass_state_v1';
+
+export const DEFAULT_WATCHLIST: WatchItem[] = [
+  { code: '600519', name: '贵州茅台', secid: '1.600519', exch: 'SH', isEtf: false },
+  { code: '300750', name: '宁德时代', secid: '0.300750', exch: 'SZ', isEtf: false },
+  { code: '600900', name: '长江电力', secid: '1.600900', exch: 'SH', isEtf: false },
+  { code: '600036', name: '招商银行', secid: '1.600036', exch: 'SH', isEtf: false },
+  { code: '510300', name: '沪深300ETF华泰柏瑞', secid: '1.510300', exch: 'SH', isEtf: true },
+  { code: '510880', name: '红利ETF', secid: '1.510880', exch: 'SH', isEtf: true },
+  { code: '159915', name: '创业板ETF', secid: '0.159915', exch: 'SZ', isEtf: true },
+];
 
 const DEFAULT_STATE: UserState = {
   readNewsIds: [],
@@ -12,6 +22,8 @@ const DEFAULT_STATE: UserState = {
   favStocks: [],
   streakDates: [],
   customClips: [],
+  chartWatchlist: DEFAULT_WATCHLIST,
+  chartDark: false,
 };
 
 export function loadUserState(): UserState {
@@ -19,6 +31,12 @@ export function loadUserState(): UserState {
     const raw = localStorage.getItem(KEY);
     if (!raw) return DEFAULT_STATE;
     const p = JSON.parse(raw) as Partial<UserState>;
+    const wl = Array.isArray(p.chartWatchlist)
+      ? p.chartWatchlist.filter(
+          (w): w is WatchItem =>
+            Boolean(w && typeof w.code === 'string' && typeof w.secid === 'string' && (w.exch === 'SH' || w.exch === 'SZ')),
+        )
+      : DEFAULT_WATCHLIST;
     return {
       readNewsIds: Array.isArray(p.readNewsIds) ? p.readNewsIds : [],
       favNewsIds: Array.isArray(p.favNewsIds) ? p.favNewsIds : [],
@@ -28,6 +46,8 @@ export function loadUserState(): UserState {
       favStocks: Array.isArray(p.favStocks) ? p.favStocks : [],
       streakDates: Array.isArray(p.streakDates) ? p.streakDates.filter((x) => typeof x === 'string') : [],
       customClips: Array.isArray(p.customClips) ? p.customClips : [],
+      chartWatchlist: wl.length > 0 ? wl : DEFAULT_WATCHLIST,
+      chartDark: Boolean(p.chartDark),
     };
   } catch {
     return DEFAULT_STATE;

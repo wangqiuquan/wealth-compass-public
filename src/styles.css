@@ -2900,8 +2900,8 @@ code {
   .nav-link {
     flex: 1 1 0;
     text-align: center;
-    padding: 11px 2px;
-    font-size: 13px;
+    padding: 11px 1px;
+    font-size: 12.5px;
   }
 
   .nav-full {
@@ -3050,5 +3050,531 @@ code {
   .book-ed-card,
   .research-sheet {
     overflow-wrap: anywhere;
+  }
+}
+
+/* ==========================================================================
+   看盘终端 (TradingView lightweight-charts Editorial + Dark Mode)
+   ========================================================================== */
+
+.chart-terminal {
+  gap: 28px;
+}
+
+.chart-header-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.chart-search-wrap {
+  position: relative;
+  max-width: 640px;
+  width: 100%;
+}
+
+.chart-search-input {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 14px;
+  border-color: #C7C0B3;
+}
+
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  border: 1px solid var(--ink);
+  z-index: 40;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.search-empty {
+  padding: 14px 16px;
+}
+
+.search-option {
+  appearance: none;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  width: 100%;
+  padding: 10px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.search-option:last-child {
+  border-bottom: 0;
+}
+
+.search-option:hover {
+  background: var(--surface-tint);
+}
+
+.search-opt-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.search-type {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border: 1px solid var(--rule);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.search-type.is-etf {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chart-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 12.5px;
+}
+
+.chart-symbol-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+
+.chart-sym-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chart-sym-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 700;
+  line-height: 1.12;
+  color: var(--ink);
+}
+
+.chart-sym-price-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.chart-live-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chart-big-px {
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.chart-big-chg {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chart-sym-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Main chart workspace split */
+.chart-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 24px;
+  align-items: start;
+}
+
+.chart-main-col {
+  min-width: 0;
+  border-top: 2px solid var(--rule-strong);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.chart-tool-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.tf-btn,
+.ind-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+
+.tf-btn:hover,
+.ind-btn:hover {
+  color: var(--ink);
+}
+
+.tf-btn.active {
+  color: var(--ink);
+  font-weight: 700;
+  border-bottom-color: var(--accent);
+}
+
+.ind-btn {
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+}
+
+.ind-btn.active {
+  color: var(--ink);
+  font-weight: 700;
+  border-color: var(--ink);
+  background: var(--surface-tint);
+}
+
+.chart-mini-select {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--rule);
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.tool-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--rule);
+  display: inline-block;
+  margin: 0 2px;
+}
+
+.ohlcv-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 2px 0;
+}
+
+.ohlcv-strip strong {
+  color: var(--ink);
+}
+
+.chart-canvas-shell {
+  position: relative;
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  min-height: 410px;
+}
+
+.chart-canvas-wrap {
+  width: 100%;
+  height: 410px;
+}
+
+.chart-sub-section {
+  border-top: 1px solid var(--rule);
+  position: relative;
+}
+
+.chart-sub-label {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  z-index: 4;
+  font-size: 10.5px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.chart-sub-wrap {
+  width: 100%;
+  height: 150px;
+}
+
+.chart-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(250, 248, 244, 0.78);
+  padding: 16px;
+  text-align: center;
+}
+
+.chart-err {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.chart-foot-note {
+  font-size: 11.5px;
+}
+
+/* Right sidebar */
+.chart-side-col {
+  border-top: 2px solid var(--rule-strong);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-tab-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--rule);
+}
+
+.side-tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  padding: 11px 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.side-tab.active {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.watch-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.watch-row {
+  appearance: none;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-left: 3px solid transparent;
+  background: transparent;
+  padding: 11px 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.watch-row:hover {
+  background: var(--surface-tint);
+}
+
+.watch-row.active {
+  background: var(--surface-tint);
+  border-left-color: var(--accent);
+}
+
+.watch-row-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.watch-row-name strong {
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.watch-tip {
+  padding: 12px 10px;
+  margin: 0;
+  line-height: 1.55;
+  font-size: 11.5px;
+}
+
+.tech-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 4px;
+}
+
+.tech-headline {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--surface-tint);
+  padding: 9px 11px;
+  border-left: 3px solid var(--accent);
+  line-height: 1.5;
+}
+
+.tech-card {
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 10px;
+}
+
+.tech-card p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--ink-2);
+}
+
+/* Dark TradingView Terminal Toggle Scope */
+.chart-terminal.is-dark .chart-main-col,
+.chart-terminal.is-dark .chart-side-col {
+  background: #141619;
+  color: #D9D6CE;
+  border-top-color: #E6C98A;
+  padding: 12px;
+}
+
+.chart-terminal.is-dark .chart-toolbar,
+.chart-terminal.is-dark .side-tab-bar,
+.chart-terminal.is-dark .watch-row,
+.chart-terminal.is-dark .tech-card,
+.chart-terminal.is-dark .chart-sub-section {
+  border-color: #2A2E35;
+}
+
+.chart-terminal.is-dark .chart-canvas-shell {
+  background: #141619;
+  border-color: #2A2E35;
+}
+
+.chart-terminal.is-dark .chart-overlay {
+  background: rgba(20, 22, 25, 0.82);
+  color: #C8C5BC;
+}
+
+.chart-terminal.is-dark .tf-btn,
+.chart-terminal.is-dark .ind-btn,
+.chart-terminal.is-dark .side-tab,
+.chart-terminal.is-dark .ohlcv-strip,
+.chart-terminal.is-dark .chart-sub-label,
+.chart-terminal.is-dark .chart-foot-note,
+.chart-terminal.is-dark .watch-tip,
+.chart-terminal.is-dark .tech-card p,
+.chart-terminal.is-dark .chart-mini-select {
+  color: #A6A39B;
+}
+
+.chart-terminal.is-dark .tf-btn.active,
+.chart-terminal.is-dark .ind-btn.active,
+.chart-terminal.is-dark .side-tab.active,
+.chart-terminal.is-dark .ohlcv-strip strong,
+.chart-terminal.is-dark .watch-row-name strong,
+.chart-terminal.is-dark .tech-card strong {
+  color: #F4F1EA;
+}
+
+.chart-terminal.is-dark .ind-btn.active {
+  background: #22262C;
+  border-color: #E6C98A;
+}
+
+.chart-terminal.is-dark .tf-btn.active,
+.chart-terminal.is-dark .side-tab.active {
+  border-bottom-color: #E6C98A;
+}
+
+.chart-terminal.is-dark .watch-row:hover,
+.chart-terminal.is-dark .watch-row.active {
+  background: #1E2228;
+}
+
+.chart-terminal.is-dark .watch-row.active {
+  border-left-color: #E6C98A;
+}
+
+.chart-terminal.is-dark .tech-headline {
+  background: #1E2228;
+  color: #F4F1EA;
+  border-left-color: #E6C98A;
+}
+
+.chart-terminal.is-dark .chart-mini-select {
+  background: #1A1D22;
+  border-color: #343942;
+}
+
+.chart-terminal.is-dark .up {
+  color: #E05248;
+}
+
+.chart-terminal.is-dark .down {
+  color: #2E9D76;
+}
+
+/* Responsive stacking */
+@media (max-width: 1024px) {
+  .chart-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .chart-canvas-shell {
+    min-height: 360px;
+  }
+  .chart-canvas-wrap {
+    height: 360px;
+  }
+  .chart-sym-price-row {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .chart-tool-group {
+    gap: 4px 8px;
   }
 }

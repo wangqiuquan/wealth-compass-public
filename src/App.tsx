@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { BookStatus, GlobalSnapshot, NewsItem, NewsSnapshot, UserState } from './types';
+import type { BookStatus, GlobalSnapshot, NewsItem, NewsSnapshot, UserState, WatchItem } from './types';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
+import { inferIsEtf, inferSecid } from './services/eastmoney';
 import { OverviewTab } from './components/OverviewTab';
+import { ChartTerminalTab } from './components/ChartTerminalTab';
 import { NewsHubTab } from './components/NewsHubTab';
 import { GlobalMarketsTab } from './components/GlobalMarketsTab';
 import { CompaniesTab } from './components/CompaniesTab';
@@ -10,17 +12,21 @@ import { BooksTab } from './components/BooksTab';
 import { ToolsAcademyTab } from './components/ToolsAcademyTab';
 import { ReaderDrawer } from './components/ReaderDrawer';
 
-export type TabKey = 'overview' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
+export type TabKey = 'overview' | 'chart' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
 
-function parseHash(): TabKey {
-  const h = window.location.hash.replace('#', '').toLowerCase();
-  if (h === 'news' || h === 'markets' || h === 'stocks' || h === 'books' || h === 'tools') return h;
-  if (h === 'academy') return 'tools';
-  return 'overview';
+function parseHash(): { tab: TabKey; code?: string } {
+  const raw = window.location.hash.replace('#', '');
+  const [head, param] = raw.split('/');
+  const h = head.toLowerCase();
+  if (h === 'chart') return { tab: 'chart', code: param && /^\d{6}$/.test(param) ? param : undefined };
+  if (h === 'news' || h === 'markets' || h === 'stocks' || h === 'books' || h === 'tools') return { tab: h };
+  if (h === 'academy') return { tab: 'tools' };
+  return { tab: 'overview' };
 }
 
 const NAV_ITEMS: { key: TabKey; label: string; short: string }[] = [
   { key: 'overview', label: '头版', short: '头版' },
+  { key: 'chart', label: '看盘', short: '看盘' },
   { key: 'news', label: '全网精选', short: '精选' },
   { key: 'markets', label: '温度与行情', short: '行情' },
   { key: 'stocks', label: '公司与价值', short: '公司' },
@@ -41,7 +47,13 @@ const TICKER_SPEC: { id: string; label: string; isRate?: boolean }[] = [
 ];
 
 export default function App() {
-  const [tab, setTab] = useState<TabKey>(parseHash);
+  const [tab, setTab] = useState<TabKey>(() => parseHash().tab);
+  const [chartTarget, setChartTarget] = useState<WatchItem | null>(() => {
+    const code = parseHash().code;
+    if (!code) return null;
+    const { exch, secid } = inferSecid(code);
+    return { code, name: code, secid, exch, isEtf: inferIsEtf(code) };
+  });
   const [globalSnap, setGlobalSnap] = useState<GlobalSnapshot | null>(null);
   const [newsSnap, setNewsSnap] = useState<NewsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,7 +63,14 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
-    const onHash = () => setTab(parseHash());
+    const onHash = () => {
+      const parsed = parseHash();
+      setTab(parsed.tab);
+      if (parsed.tab === 'chart' && parsed.code) {
+        const { exch, secid } = inferSecid(parsed.code);
+        setChartTarget({ code: parsed.code, name: parsed.code, secid, exch, isEtf: inferIsEtf(parsed.code) });
+      }
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -173,6 +192,27 @@ export default function App() {
       favStocks: s.favStocks.includes(code) ? s.favStocks.filter((x) => x !== code) : [...s.favStocks, code],
     }));
 
+  const toggleWatch = (item: WatchItem) =>
+    setState((s) => {
+      const exists = s.chartWatchlist.some((w) => w.secid === item.secid);
+      return {
+        ...s,
+        chartWatchlist: exists
+          ? s.chartWatchlist.filter((w) => w.secid !== item.secid)
+          : [item, ...s.chartWatchlist],
+      };
+    });
+
+  const toggleChartDark = () =>
+    setState((s) => ({ ...s, chartDark: !s.chartDark }));
+
+  const openInChart = (item: WatchItem) => {
+    setChartTarget(item);
+    setTab('chart');
+    window.location.hash = `chart/${item.code}`;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const tickerItems = useMemo(() => {
     if (!globalSnap) return [];
     const byId = new Map(globalSnap.global_assets.map((a) => [a.id, a]));
@@ -287,6 +327,18 @@ export default function App() {
                 onToast={showToast}
               />
             )}
+            {tab === 'chart' && (
+              <ChartTerminalTab
+                globalSnap={globalSnap}
+                initialTarget={chartTarget}
+                watchlist={state.chartWatchlist}
+                darkMode={state.chartDark}
+                onToggleDark={toggleChartDark}
+                onToggleWatch={toggleWatch}
+                onJump={switchTab}
+                onToast={showToast}
+              />
+            )}
             {tab === 'news' && (
               <NewsHubTab
                 newsSnap={newsSnap}
@@ -309,6 +361,7 @@ export default function App() {
                 globalSnap={globalSnap}
                 favStocks={new Set(state.favStocks)}
                 onToggleFavStock={toggleFavStock}
+                onOpenChart={openInChart}
               />
             )}
             {tab === 'books' && (

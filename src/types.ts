@@ -270,6 +270,14 @@ export interface NewsSnapshot {
   items: NewsItem[];
 }
 
+export interface WatchItem {
+  code: string;
+  name: string;
+  secid: string;
+  exch: 'SH' | 'SZ';
+  isEtf: boolean;
+}
+
 export interface UserState {
   readNewsIds: string[];
   favNewsIds: string[];
@@ -279,4 +287,6 @@ export interface UserState {
   favStocks: string[];
   streakDates: string[];
   customClips: NewsItem[];
+  chartWatchlist: WatchItem[];
+  chartDark: boolean;
 }

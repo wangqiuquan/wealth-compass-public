@@ -1,0 +1,700 @@
+import type { IndexItem, PlainDiagnosis, StockBands, StockFinancial, StockItem } from '../types';
+import type { EtfNavInfo, KlineBar, LiveQuote } from './eastmoney';
+
+export interface SeriesPoint {
+  time: string | number;
+  value: number;
+}
+
+export interface BollResult {
+  upper: SeriesPoint[];
+  mid: SeriesPoint[];
+  lower: SeriesPoint[];
+}
+
+export interface MacdResult {
+  dif: SeriesPoint[];
+  dea: SeriesPoint[];
+  hist: { time: string | number; value: number; color: string }[];
+}
+
+export interface TechCard {
+  label: string;
+  badge: string;
+  tone: 'low' | 'mid' | 'high' | 'warn';
+  text: string;
+}
+
+export interface TechnicalDiagnosis {
+  headline: string;
+  cards: TechCard[];
+  ma20: number | null;
+  ma60: number | null;
+  ma250: number | null;
+  sup60: number | null;
+  res60: number | null;
+  drawdown1y: number | null;
+  volAnn: number | null;
+  rsi12: number | null;
+  volRatio5_20: number | null;
+}
+
+export interface EtfMetrics {
+  ret1y: number | null;
+  ret3y: number | null;
+  ret5y: number | null;
+  mdd1y: number | null;
+  mdd3y: number | null;
+  volAnn: number | null;
+  price5yPct: number | null;
+  bands: StockBands;
+  premiumRate: number | null;
+  liquidityBadge: string;
+  liquidityTone: 'low' | 'mid' | 'high' | 'warn';
+  diagnosis: {
+    label: string;
+    badge: string;
+    tone: 'low' | 'mid' | 'high' | 'warn';
+    text: string;
+  }[];
+  actionHint: string;
+}
+
+export function calcSMA(bars: KlineBar[], period: number): SeriesPoint[] {
+  const out: SeriesPoint[] = [];
+  if (bars.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < bars.length; i++) {
+    sum += bars[i].close;
+    if (i >= period) sum -= bars[i - period].close;
+    if (i >= period - 1) {
+      out.push({ time: bars[i].time, value: sum / period });
+    }
+  }
+  return out;
+}
+
+export function calcBOLL(bars: KlineBar[], period = 20, mult = 2): BollResult {
+  const upper: SeriesPoint[] = [];
+  const mid: SeriesPoint[] = [];
+  const lower: SeriesPoint[] = [];
+  if (bars.length < period) return { upper, mid, lower };
+  for (let i = period - 1; i < bars.length; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += bars[j].close;
+    const mean = sum / period;
+    let varSum = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const diff = bars[j].close - mean;
+      varSum += diff * diff;
+    }
+    const std = Math.sqrt(varSum / period);
+    const t = bars[i].time;
+    mid.push({ time: t, value: mean });
+    upper.push({ time: t, value: mean + mult * std });
+    lower.push({ time: t, value: Math.max(0, mean - mult * std) });
+  }
+  return { upper, mid, lower };
+}
+
+function calcEMAValues(vals: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  const out: number[] = [];
+  let prev = vals[0];
+  out.push(prev);
+  for (let i = 1; i < vals.length; i++) {
+    prev = vals[i] * k + prev * (1 - k);
+    out.push(prev);
+  }
+  return out;
+}
+
+export function calcMACD(
+  bars: KlineBar[],
+  fast = 12,
+  slow = 26,
+  signal = 9,
+  upColor = '#B83227',
+  downColor = '#1B6B4F',
+): MacdResult {
+  if (bars.length < 2) return { dif: [], dea: [], hist: [] };
+  const closes = bars.map((b) => b.close);
+  const emaFast = calcEMAValues(closes, fast);
+  const emaSlow = calcEMAValues(closes, slow);
+  const difVals = closes.map((_, i) => emaFast[i] - emaSlow[i]);
+  const deaVals = calcEMAValues(difVals, signal);
+
+  const dif: SeriesPoint[] = [];
+  const dea: SeriesPoint[] = [];
+  const hist: MacdResult['hist'] = [];
+  for (let i = 0; i < bars.length; i++) {
+    const h = (difVals[i] - deaVals[i]) * 2;
+    dif.push({ time: bars[i].time, value: difVals[i] });
+    dea.push({ time: bars[i].time, value: deaVals[i] });
+    hist.push({ time: bars[i].time, value: h, color: h >= 0 ? upColor : downColor });
+  }
+  return { dif, dea, hist };
+}
+
+export function calcRSI(bars: KlineBar[], period = 12): SeriesPoint[] {
+  const out: SeriesPoint[] = [];
+  if (bars.length <= period) return out;
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = bars[i].close - bars[i - 1].close;
+    if (d >= 0) gainSum += d;
+    else lossSum -= d;
+  }
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+  const firstRsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  out.push({ time: bars[period].time, value: firstRsi });
+
+  for (let i = period + 1; i < bars.length; i++) {
+    const d = bars[i].close - bars[i - 1].close;
+    const g = d > 0 ? d : 0;
+    const l = d < 0 ? -d : 0;
+    avgGain = (avgGain * (period - 1) + g) / period;
+    avgLoss = (avgLoss * (period - 1) + l) / period;
+    const rsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+    out.push({ time: bars[i].time, value: rsi });
+  }
+  return out;
+}
+
+function percentileRank(vals: number[], current: number): number {
+  if (!vals.length) return 0.5;
+  const le = vals.filter((v) => v <= current).length;
+  return le / vals.length;
+}
+
+function quantile(sorted: number[], q: number): number {
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  if (sorted[base + 1] !== undefined) {
+    return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
+  }
+  return sorted[base];
+}
+
+export function computePriceBands(weeklyBars: KlineBar[], currentPx?: number): { pct: number | null; bands: StockBands } {
+  const closes = weeklyBars.map((b) => b.close).filter((x) => Number.isFinite(x) && x > 0);
+  if (closes.length < 10) return { pct: null, bands: { p20: 0, p50: 0, p80: 0 } };
+  const sorted = [...closes].sort((a, b) => a - b);
+  const px = currentPx && currentPx > 0 ? currentPx : closes[closes.length - 1];
+  const digits = px < 20 ? 3 : 2;
+  return {
+    pct: percentileRank(closes, px),
+    bands: {
+      p20: Number(quantile(sorted, 0.2).toFixed(digits)),
+      p50: Number(quantile(sorted, 0.5).toFixed(digits)),
+      p80: Number(quantile(sorted, 0.8).toFixed(digits)),
+    },
+  };
+}
+
+function computeMaxDrawdown(closes: number[]): number | null {
+  if (closes.length < 5) return null;
+  let peak = closes[0];
+  let maxDd = 0;
+  for (const c of closes) {
+    if (c > peak) peak = c;
+    const dd = peak > 0 ? c / peak - 1 : 0;
+    if (dd < maxDd) maxDd = dd;
+  }
+  return maxDd; // negative decimal
+}
+
+function computeAnnualizedVol(bars: KlineBar[], lookback = 60, barsPerYear = 244): number | null {
+  const slice = bars.slice(-lookback);
+  if (slice.length < 15) return null;
+  const rets: number[] = [];
+  for (let i = 1; i < slice.length; i++) {
+    if (slice[i - 1].close > 0) rets.push(Math.log(slice[i].close / slice[i - 1].close));
+  }
+  if (rets.length < 10) return null;
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  const varSum = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length - 1);
+  return Math.sqrt(varSum * barsPerYear);
+}
+
+export function buildTechnicalDiagnosis(dailyBars: KlineBar[], quote: LiveQuote | null): TechnicalDiagnosis {
+  if (dailyBars.length < 20) {
+    return {
+      headline: '上市或数据样本较短，暂无法生成完整技术体检。',
+      cards: [],
+      ma20: null,
+      ma60: null,
+      ma250: null,
+      sup60: null,
+      res60: null,
+      drawdown1y: null,
+      volAnn: null,
+      rsi12: null,
+      volRatio5_20: null,
+    };
+  }
+
+  const closes = dailyBars.map((b) => b.close);
+  const px = quote?.price && quote.price > 0 ? quote.price : closes[closes.length - 1];
+  const dec = quote?.decimals ?? (px < 10 ? 3 : 2);
+  const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
+
+  const ma20 = closes.length >= 20 ? avg(closes.slice(-20)) : null;
+  const ma60 = closes.length >= 60 ? avg(closes.slice(-60)) : null;
+  const ma250 = closes.length >= 240 ? avg(closes.slice(-Math.min(250, closes.length))) : null;
+
+  const last60 = dailyBars.slice(-60);
+  const sup60 = Math.min(...last60.map((b) => b.low));
+  const res60 = Math.max(...last60.map((b) => b.high));
+
+  const last250Closes = closes.slice(-250);
+  const drawdown1y = computeMaxDrawdown(last250Closes);
+  const peak250 = Math.max(...last250Closes);
+  const fromPeak = peak250 > 0 ? px / peak250 - 1 : 0;
+
+  const volAnn = computeAnnualizedVol(dailyBars, 60, 244);
+
+  const rsiArr = calcRSI(dailyBars, 12);
+  const rsi12 = rsiArr.length ? rsiArr[rsiArr.length - 1].value : null;
+
+  const vols = dailyBars.map((b) => b.volume);
+  const v5 = vols.length >= 5 ? avg(vols.slice(-5)) : null;
+  const v20 = vols.length >= 20 ? avg(vols.slice(-20)) : null;
+  const volRatio5_20 = v5 !== null && v20 && v20 > 0 ? v5 / v20 : null;
+
+  const macd = calcMACD(dailyBars);
+  const lastDif = macd.dif.length ? macd.dif[macd.dif.length - 1].value : 0;
+  const lastDea = macd.dea.length ? macd.dea[macd.dea.length - 1].value : 0;
+  const prevDif = macd.dif.length >= 2 ? macd.dif[macd.dif.length - 2].value : lastDif;
+  const prevDea = macd.dea.length >= 2 ? macd.dea[macd.dea.length - 2].value : lastDea;
+
+  // 1. Trend card
+  let trendBadge = '震荡整理';
+  let trendTone: TechCard['tone'] = 'mid';
+  let trendText = '价格在主要均线附近来回拉锯，短期方向尚不明朗，更适合结合估值与定投节奏。';
+  if (ma20 && ma60 && ma250 && px > ma20 && ma20 > ma60 && ma60 > ma250) {
+    trendBadge = '多头偏强';
+    trendTone = 'high';
+    trendText = '股价依次站在 20/60/250 日均线上方（市场平均成本被逐步抬高），上升趋势清晰但忌情绪化追高。';
+  } else if (ma20 && ma60 && px < ma20 && px < ma60 && (ma250 === null || px < ma250)) {
+    trendBadge = '空头承压';
+    trendTone = 'low';
+    trendText = '股价位于 20/60/250 日均线下方，多数持有人处于浮亏状态，情绪偏冷；若基本面扎实反而适合分批观察。';
+  } else if (ma20 && ma60 && px > ma20 && px > ma60) {
+    trendBadge = '偏强反弹';
+    trendTone = 'mid';
+    trendText = '价格已站上月线与季线，短期买盘占优，后续留意年线附近及前高压力。';
+  } else if (ma250 && px > ma250 && ma20 && px < ma20) {
+    trendBadge = '回踩年线';
+    trendTone = 'mid';
+    trendText = '长期仍维持年线上方，短期小幅回撤至 20 日均线下方，属于常见技术修正。';
+  }
+
+  // 2. Support / Resistance card
+  const toSupPct = sup60 > 0 ? (px / sup60 - 1) * 100 : 0;
+  const toResPct = res60 > 0 ? (res60 / px - 1) * 100 : 0;
+  const srBadge = toSupPct < 4 ? '接近支撑' : toResPct < 4 ? '接近前高' : '区间中部';
+  const srTone: TechCard['tone'] = toSupPct < 4 ? 'low' : toResPct < 4 ? 'high' : 'mid';
+  const srText = `近 60 日低点支撑约 ${sup60.toFixed(dec)}（距今 +${toSupPct.toFixed(1)}%），高点压力约 ${res60.toFixed(dec)}（上方空间 ${toResPct.toFixed(1)}%）。`;
+
+  // 3. Drawdown & Volatility card
+  const volPct = (volAnn ?? 0) * 100;
+  const volBadge = volPct >= 38 ? '波动较大' : volPct >= 22 ? '中等波动' : '相对稳健';
+  const volTone: TechCard['tone'] = volPct >= 38 ? 'warn' : volPct >= 22 ? 'mid' : 'low';
+  const ddText = `距近 1 年高点已回撤 ${(Math.abs(fromPeak) * 100).toFixed(1)}%（期间最大回撤 ${drawdown1y !== null ? (Math.abs(drawdown1y) * 100).toFixed(1) : '—'}%）；近 60 日年化波动率约 ${volPct.toFixed(1)}%。`;
+
+  // 4. Momentum & Volume card
+  const cross =
+    prevDif <= prevDea && lastDif > lastDea
+      ? 'MACD 刚金叉'
+      : prevDif >= prevDea && lastDif < lastDea
+      ? 'MACD 刚死叉'
+      : lastDif > lastDea
+      ? 'MACD 多头区间'
+      : 'MACD 偏弱区间';
+  const vrText =
+    volRatio5_20 === null
+      ? ''
+      : volRatio5_20 >= 1.35
+      ? `，近5日明显放量（${volRatio5_20.toFixed(2)}倍）`
+      : volRatio5_20 <= 0.72
+      ? `，近5日缩量观望（${volRatio5_20.toFixed(2)}倍）`
+      : `，量能处于常态（${volRatio5_20.toFixed(2)}倍）`;
+  let momBadge = '冷热中性';
+  let momTone: TechCard['tone'] = 'mid';
+  if (rsi12 !== null && rsi12 >= 72) {
+    momBadge = '短线偏热';
+    momTone = 'high';
+  } else if (rsi12 !== null && rsi12 <= 28) {
+    momBadge = '短线超卖';
+    momTone = 'low';
+  }
+  const momText = `RSI(12) = ${rsi12 !== null ? rsi12.toFixed(1) : '—'}（>72 偏热、<28 超卖）；${cross}${vrText}。`;
+
+  const headline = `${trendBadge} · 距近一年高点回撤 ${(Math.abs(fromPeak) * 100).toFixed(1)}% · ${momBadge}`;
+  return {
+    headline,
+    cards: [
+      { label: '趋势强弱', badge: trendBadge, tone: trendTone, text: trendText },
+      { label: '支撑与压力', badge: srBadge, tone: srTone, text: srText },
+      { label: '回撤与波动', badge: volBadge, tone: volTone, text: ddText },
+      { label: '量能与冷热', badge: momBadge, tone: momTone, text: momText },
+    ],
+    ma20,
+    ma60,
+    ma250,
+    sup60,
+    res60,
+    drawdown1y,
+    volAnn,
+    rsi12,
+    volRatio5_20,
+  };
+}
+
+export function annualizeRoe(latest: StockFinancial | undefined): number | null {
+  if (!latest || latest.roe === null || latest.roe === undefined) return null;
+  const rd = latest.report_date;
+  const md = rd.slice(5, 10);
+  if (md === '03-31') return latest.roe * 4;
+  if (md === '06-30') return latest.roe * 2;
+  if (md === '09-30') return (latest.roe * 4) / 3;
+  return latest.roe;
+}
+
+export interface LiveStockAnalysis {
+  diagnosis: PlainDiagnosis;
+  price5yPct: number | null;
+  priceBands: StockBands;
+  annRoe: number | null;
+  refScore: number;
+  tags: string[];
+}
+
+export function buildLiveStockAnalysis(
+  quote: LiveQuote,
+  financials: StockFinancial[],
+  weeklyBars: KlineBar[],
+  curatedMatch?: StockItem | null,
+): LiveStockAnalysis {
+  const { pct: price5yPct, bands: priceBands } = computePriceBands(weeklyBars, quote.price);
+  const latestFin = financials[0];
+  const annRoe = annualizeRoe(latestFin) ?? quote.roe ?? curatedMatch?.ann_roe ?? null;
+  const peCur = quote.peTtm ?? curatedMatch?.pe_ttm ?? null;
+  const pePct = curatedMatch?.pe_5y_pct ?? null;
+  const sector = quote.sector || curatedMatch?.sector || '';
+
+  // Use curated plain_diagnosis if available & matches, else compute live using identical rules
+  let valBadge = '待观察';
+  let valTone: PlainDiagnosis['valuation_tone'] = 'mid';
+  let valText = '暂无足够历史估值样本，建议结合业绩增速一起观察。';
+  if (peCur !== null && peCur < 0) {
+    valBadge = '亏损高波';
+    valTone = 'warn';
+    valText = '近一年整体仍处于亏损或盈利极薄状态，不能简单用市盈率判断是否便宜。';
+  } else {
+    const pctRef = pePct !== null ? pePct : price5yPct;
+    const pctLabel = pePct !== null ? 'PE估值' : '5年股价位置';
+    if (pctRef !== null) {
+      if (pctRef <= 0.3) {
+        valBadge = '便宜';
+        valTone = 'low';
+        valText = `当前${pctLabel}处于近5年最低的 ${Math.round(pctRef * 100)}% 区间，历史上这个位置赔率偏有利。`;
+      } else if (pctRef <= 0.7) {
+        valBadge = '合理';
+        valTone = 'mid';
+        valText = `当前${pctLabel}处于近5年 ${Math.round(pctRef * 100)}% 位置，不贵不便宜，属于常态区间。`;
+      } else {
+        valBadge = '偏贵';
+        valTone = 'high';
+        valText = `当前${pctLabel}处于近5年偏高的 ${Math.round(pctRef * 100)}% 位置，追高容易买在情绪高点。`;
+      }
+    }
+  }
+
+  const gm = latestFin?.gross_margin ?? null;
+  let profBadge = '待观察';
+  let profTone: PlainDiagnosis['profit_tone'] = 'mid';
+  let profText = '最新财报暂缺 ROE（净资产收益率）数据。';
+  if (annRoe !== null) {
+    if (annRoe >= 0.2) {
+      profBadge = '印钞机级';
+      profTone = 'low';
+      profText = `按最新报告年化估算，股东每投入 100 元一年大约能赚 ${(annRoe * 100).toFixed(1)} 元${gm ? `，毛利率 ${(gm * 100).toFixed(0)}%` : ''}，赚钱效率顶尖。`;
+    } else if (annRoe >= 0.12) {
+      profBadge = '赚钱能力强';
+      profTone = 'low';
+      profText = `年化 ROE 约 ${(annRoe * 100).toFixed(1)}%（股东每投100元约赚 ${(annRoe * 100).toFixed(1)} 元），属于长期优秀水平。`;
+    } else if (annRoe >= 0.06) {
+      profBadge = '盈利稳健';
+      profTone = 'mid';
+      profText = `年化 ROE 约 ${(annRoe * 100).toFixed(1)}%，盈利稳定但爆发力一般，更看重分红或估值便宜。`;
+    } else {
+      profBadge = '盈利偏弱';
+      profTone = 'warn';
+      profText = `年化 ROE 仅 ${(annRoe * 100).toFixed(1)}%，资金回报偏低，需关注基本面何时拐点。`;
+    }
+  }
+
+  const revYoy = latestFin?.revenue_yoy ?? null;
+  const profYoy = latestFin?.profit_yoy ?? null;
+  let growBadge = '待观察';
+  let growTone: PlainDiagnosis['growth_tone'] = 'mid';
+  let growText = '暂无最新营收/利润同比数据。';
+  if (revYoy !== null && profYoy !== null) {
+    if (revYoy > 0.1 && profYoy > 0.1) {
+      growBadge = '高速双增';
+      growTone = 'low';
+      growText = `生意规模同比 +${(revYoy * 100).toFixed(1)}%、净利润 +${(profYoy * 100).toFixed(1)}%，收入与利润明显扩张。`;
+    } else if (revYoy >= 0 && profYoy >= 0) {
+      growBadge = '稳健双增';
+      growTone = 'low';
+      growText = `营收同比 +${(revYoy * 100).toFixed(1)}%、利润 +${(profYoy * 100).toFixed(1)}%，经营保持正增长。`;
+    } else if (revYoy >= 0 && profYoy < 0) {
+      growBadge = '增收不增利';
+      growTone = 'warn';
+      growText = `销售额 +${(revYoy * 100).toFixed(1)}% 但利润 ${(profYoy * 100).toFixed(1)}%，可能面临价格战或研发投入加大。`;
+    } else {
+      growBadge = '短期承压';
+      growTone = 'high';
+      growText = `营收 ${(revYoy * 100).toFixed(1)}%、利润 ${(profYoy * 100).toFixed(1)}%，受行业周期或需求影响暂处逆风期。`;
+    }
+  }
+
+  const debt = latestFin?.debt_ratio ?? null;
+  const isFinancial = /银行|保险|证券|金融/.test(sector);
+  let safeBadge = '待观察';
+  let safeTone: PlainDiagnosis['safety_tone'] = 'mid';
+  let safeText = '暂无最新资产负债率数据。';
+  if (isFinancial) {
+    safeBadge = '金融正常杠杆';
+    safeTone = 'mid';
+    safeText = '银行/保险/券商靠吸储和资管运作，负债率 80%–92% 属于行业常态，不代表欠债风险高。';
+  } else if (debt !== null) {
+    if (debt < 0.4) {
+      safeBadge = '财务很稳';
+      safeTone = 'low';
+      safeText = `负债率仅 ${(debt * 100).toFixed(1)}%（每 100 元资产欠债不到 40 元），账上现金足、抗风险强。`;
+    } else if (debt < 0.65) {
+      safeBadge = '负债适中';
+      safeTone = 'mid';
+      safeText = `负债率 ${(debt * 100).toFixed(1)}%，属于实体企业常见安全范围。`;
+    } else {
+      safeBadge = '留意负债';
+      safeTone = 'warn';
+      safeText = `负债率 ${(debt * 100).toFixed(1)}% 偏高，需要结合现金流和重资产特征一起评估。`;
+    }
+  }
+
+  const isCheap = valBadge === '便宜';
+  const isQuality = profBadge === '印钞机级' || profBadge === '赚钱能力强';
+  let actionHint = '质量与估值总体均衡：可继续跟踪下一期财报变化，不急于一次性重仓。';
+  if (isCheap && isQuality) {
+    actionHint = '典型「好公司 + 好价格」候选：位置偏低且赚钱效率高，值得优先研究并分批观察。';
+  } else if (isQuality && valBadge === '偏贵') {
+    actionHint = '典型「好公司但偏贵」：生意质量优秀，但当前价格偏高，更适合加入自选耐心等回调。';
+  } else if (isCheap && growBadge === '短期承压') {
+    actionHint = '估值/股价便宜但业绩暂未企稳：需警惕「价值陷阱」，建议等营收利润重新转正再重点跟踪。';
+  } else if (peCur !== null && peCur < 0) {
+    actionHint = '当前仍处亏损期：更适合用行业拐点与现金流安全度评估，控制小仓位严防情绪波动。';
+  }
+
+  // Reference composite score (0-100)
+  let score = 50;
+  const pctForScore = pePct ?? price5yPct;
+  if (pctForScore !== null) score += (0.5 - pctForScore) * 32;
+  if (annRoe !== null) score += Math.min(20, Math.max(-10, (annRoe - 0.1) * 100));
+  if (profYoy !== null) score += Math.min(12, Math.max(-12, profYoy * 35));
+  if (!isFinancial && debt !== null && debt < 0.45) score += 5;
+  if (peCur !== null && peCur < 0) score -= 12;
+  const refScore = Math.max(10, Math.min(98, Math.round(score * 10) / 10));
+
+  const tags: string[] = [];
+  if (curatedMatch?.tags?.length) {
+    tags.push(...curatedMatch.tags);
+  } else {
+    if ((pePct ?? price5yPct ?? 1) <= 0.3) tags.push('5年低位');
+    if (annRoe !== null && annRoe >= 0.15) tags.push('高ROE');
+    if (revYoy !== null && profYoy !== null && revYoy > 0 && profYoy > 0) tags.push('营收利润双增');
+    if (!isFinancial && debt !== null && debt < 0.45) tags.push('低负债稳健');
+  }
+
+  return {
+    diagnosis: {
+      valuation_badge: valBadge,
+      valuation_tone: valTone,
+      valuation_text: valText,
+      profit_badge: profBadge,
+      profit_tone: profTone,
+      profit_text: profText,
+      growth_badge: growBadge,
+      growth_tone: growTone,
+      growth_text: growText,
+      safety_badge: safeBadge,
+      safety_tone: safeTone,
+      safety_text: safeText,
+      action_hint: actionHint,
+    },
+    price5yPct,
+    priceBands,
+    annRoe,
+    refScore,
+    tags,
+  };
+}
+
+const ETF_INDEX_RULES: { codes?: string[]; kws: string[]; idxKws: string[] }[] = [
+  { codes: ['510300', '510310', '510330', '159919'], kws: ['沪深300', '300ETF'], idxKws: ['沪深300'] },
+  { codes: ['510500', '512500', '159922'], kws: ['中证500', '500ETF'], idxKws: ['中证500'] },
+  { codes: ['512100', '159845', '560010'], kws: ['中证1000', '1000ETF'], idxKws: ['中证1000'] },
+  { codes: ['512890', '563020', '159545'], kws: ['红利低波'], idxKws: ['红利低波', '红利'] },
+  { codes: ['510880', '515080', '515180'], kws: ['红利'], idxKws: ['中证红利', '红利'] },
+  { codes: ['159915', '159952'], kws: ['创业板'], idxKws: ['创业板'] },
+  { codes: ['588000', '588080', '588050'], kws: ['科创50'], idxKws: ['科创50'] },
+  { codes: ['510050', '510100'], kws: ['上证50'], idxKws: ['上证50'] },
+  { codes: ['512800', '512820'], kws: ['银行'], idxKws: ['银行'] },
+  { codes: ['512010', '159929'], kws: ['医药'], idxKws: ['医药'] },
+  { codes: ['512690'], kws: ['酒', '白酒'], idxKws: ['酒', '消费'] },
+  { codes: ['159928'], kws: ['消费'], idxKws: ['消费'] },
+  { codes: ['512480', '159995'], kws: ['半导体', '芯片'], idxKws: ['半导体', '芯片'] },
+  { codes: ['512880', '512000'], kws: ['券商', '证券'], idxKws: ['证券', '券商'] },
+  { codes: ['513100', '159941'], kws: ['纳指', '纳斯达克'], idxKws: ['纳斯达克'] },
+  { codes: ['513500', '159612'], kws: ['标普500', '标普'], idxKws: ['标普'] },
+  { codes: ['513180', '513130', '513010'], kws: ['恒生科技'], idxKws: ['恒生科技'] },
+  { codes: ['513050', '159605'], kws: ['中概'], idxKws: ['中概'] },
+  { codes: ['510900'], kws: ['H股', '恒生国企'], idxKws: ['国企', '恒生'] },
+  { codes: ['159920'], kws: ['恒生'], idxKws: ['恒生指数', '恒生'] },
+];
+
+export function matchIndexForEtf(code: string, name: string, indices: IndexItem[]): IndexItem | null {
+  for (const rule of ETF_INDEX_RULES) {
+    if (rule.codes?.includes(code) || rule.kws.some((kw) => name.includes(kw))) {
+      for (const ik of rule.idxKws) {
+        const hit = indices.find((idx) => idx.name.includes(ik));
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+export function buildEtfMetrics(
+  quote: LiveQuote,
+  weeklyBars: KlineBar[],
+  dailyBars: KlineBar[],
+  navInfo: EtfNavInfo | null,
+  matchedIndex: IndexItem | null,
+): EtfMetrics {
+  const { pct: price5yPct, bands } = computePriceBands(weeklyBars, quote.price);
+  const wCloses = weeklyBars.map((b) => b.close).filter((x) => x > 0);
+  const retOf = (weeksBack: number) => {
+    if (wCloses.length <= weeksBack) return null;
+    const base = wCloses[wCloses.length - 1 - weeksBack];
+    return base > 0 ? quote.price / base - 1 : null;
+  };
+  const ret1y = retOf(52);
+  const ret3y = retOf(156);
+  const ret5y = wCloses.length >= 200 ? quote.price / wCloses[0] - 1 : null;
+
+  const mdd1y = computeMaxDrawdown(dailyBars.slice(-250).map((b) => b.close));
+  const mdd3y = computeMaxDrawdown(wCloses.slice(-156));
+  const volAnn = computeAnnualizedVol(dailyBars, 60, 244);
+
+  const estNav = navInfo?.estNav ?? navInfo?.nav ?? null;
+  const premiumRate = estNav && estNav > 0 ? quote.price / estNav - 1 : null;
+
+  const amt = quote.amountYi;
+  const liquidityBadge = amt >= 2 ? '流动性极佳' : amt >= 0.3 ? '流动性良好' : '成交偏清淡';
+  const liquidityTone: EtfMetrics['liquidityTone'] = amt >= 2 ? 'low' : amt >= 0.3 ? 'mid' : 'warn';
+
+  // 1. Valuation / 5Y Position
+  const refPct = matchedIndex?.pe_pct ?? price5yPct;
+  const refLabel = matchedIndex?.pe_pct !== null && matchedIndex?.pe_pct !== undefined ? `${matchedIndex.name} PE分位` : '5年价格位置';
+  let valBadge = '待观察';
+  let valTone: EtfMetrics['liquidityTone'] = 'mid';
+  let valText = '样本数据有限，建议结合长期定投分散买入时点。';
+  if (refPct !== null) {
+    if (refPct <= 0.3) {
+      valBadge = '便宜可定投';
+      valTone = 'low';
+      valText = `${refLabel}仅 ${Math.round(refPct * 100)}%，处于历史偏低打折区间，适合按计划分批攒份额。`;
+    } else if (refPct <= 0.7) {
+      valBadge = '合理可持有';
+      valTone = 'mid';
+      valText = `${refLabel}位于 ${Math.round(refPct * 100)}%，不贵不便宜，维持常规节奏即可。`;
+    } else {
+      valBadge = '偏贵别追高';
+      valTone = 'high';
+      valText = `${refLabel}已达 ${Math.round(refPct * 100)}%，情绪偏热，追高容易买在阶段高位。`;
+    }
+  }
+
+  // 2. Premium / Liquidity
+  let premBadge = liquidityBadge;
+  let premTone: EtfMetrics['liquidityTone'] = liquidityTone;
+  let premText = `今日成交额 ${amt >= 1 ? `${amt.toFixed(2)} 亿元` : `${(amt * 10000).toFixed(0)} 万元`}，`;
+  if (premiumRate !== null) {
+    const pp = premiumRate * 100;
+    if (pp > 1.5) {
+      premBadge = '明显溢价';
+      premTone = 'high';
+      premText += `场内价格比估净值贵了 +${pp.toFixed(2)}%！注意溢价回落风险，别在明显溢价时抢筹。`;
+    } else if (pp < -0.5) {
+      premBadge = '折价优势';
+      premTone = 'low';
+      premText += `相对估净值折价 ${pp.toFixed(2)}%，买卖摩擦较低。`;
+    } else {
+      premText += `估算折溢价仅 ${pp >= 0 ? '+' : ''}${pp.toFixed(2)}%，价格紧贴净值，买卖放心。`;
+    }
+  } else {
+    premText += amt >= 2 ? '大资金进出顺畅、滑点极低。' : amt >= 0.3 ? '普通个人投资者买卖基本无压力。' : '挂单可能偏薄，下单建议用限价单避免滑点。';
+  }
+
+  // 3. Volatility & Drawdown
+  const volPct = (volAnn ?? 0) * 100;
+  const volBadge = volPct >= 28 ? '高波动' : volPct >= 16 ? '中等波动' : '相对稳健';
+  const volTone: EtfMetrics['liquidityTone'] = volPct >= 28 ? 'warn' : volPct >= 16 ? 'mid' : 'low';
+  const volText = `近 60 日年化波动率 ${volPct.toFixed(1)}%；近 1 年最大回撤 ${mdd1y !== null ? (Math.abs(mdd1y) * 100).toFixed(1) : '—'}%${mdd3y !== null ? `，近 3 年最大回撤 ${(Math.abs(mdd3y) * 100).toFixed(1)}%` : ''}。买入前问自己：能接受账面临时浮亏这个幅度吗？`;
+
+  // 4. Dollar-cost averaging fit
+  const fitBadge = valBadge === '便宜可定投' ? '适合定投' : valBadge === '偏贵别追高' ? '控制仓位' : '按月攒股';
+  const fitTone = valBadge === '便宜可定投' ? 'low' : valBadge === '偏贵别追高' ? 'high' : 'mid';
+  const fitText =
+    matchedIndex && matchedIndex.dividend_yield > 0
+      ? `对应指数股息率约 ${(matchedIndex.dividend_yield > 1 ? matchedIndex.dividend_yield : matchedIndex.dividend_yield * 100).toFixed(2)}%。买 ETF 就像买一篮子好公司，不怕单只踩雷，但仍忌一次性梭哈。`
+      : 'ETF 天生分散单只股票爆雷风险，最适合用闲钱分批定投、低估多买、过热少买。';
+
+  const actionHint =
+    premiumRate !== null && premiumRate > 0.015
+      ? '提示：当前场内存在明显溢价，建议先观察等待溢价回落至 0.5% 以内再操作。'
+      : valBadge === '便宜可定投'
+      ? '综合位置与流动性：处于相对友好区间，适合按月/按周定投积累份额。'
+      : valBadge === '偏贵别追高'
+      ? '综合位置偏高：已有持仓注意控制风险与分批止盈，新资金宜保持耐心。'
+      : '综合指标均衡：适合作为长期配置篮子按纪律持有与再平衡。';
+
+  return {
+    ret1y,
+    ret3y,
+    ret5y,
+    mdd1y,
+    mdd3y,
+    volAnn,
+    price5yPct,
+    bands,
+    premiumRate,
+    liquidityBadge,
+    liquidityTone,
+    diagnosis: [
+      { label: '贵不贵（位置）', badge: valBadge, tone: valTone, text: valText },
+      { label: '溢折价与流动性', badge: premBadge, tone: premTone, text: premText },
+      { label: '波动与回撤体验', badge: volBadge, tone: volTone, text: volText },
+      { label: '定投适配度', badge: fitBadge, tone: fitTone, text: fitText },
+    ],
+    actionHint,
+  };
+}

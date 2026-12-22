@@ -1,11 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
-import type { GlobalSnapshot, StockItem, StockStyle } from '../types';
+import type { GlobalSnapshot, StockItem, StockStyle, WatchItem } from '../types';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor, toneColor } from '../format';
 
 interface Props {
   globalSnap: GlobalSnapshot;
   favStocks: Set<string>;
   onToggleFavStock: (code: string) => void;
+  onOpenChart?: (item: WatchItem) => void;
 }
 
 type StyleFilter = 'all' | StockStyle;
@@ -298,7 +299,7 @@ function RevenueProfitBarChart({ stock }: { stock: StockItem }) {
   );
 }
 
-export function CompaniesTab({ globalSnap, favStocks, onToggleFavStock }: Props) {
+export function CompaniesTab({ globalSnap, favStocks, onToggleFavStock, onOpenChart }: Props) {
   const stocks = globalSnap.stocks;
   const th = globalSnap.thermometer;
   const [styleFilter, setStyleFilter] = useState<StyleFilter>('all');
@@ -520,13 +521,32 @@ export function CompaniesTab({ globalSnap, favStocks, onToggleFavStock }: Props)
                   <div className={`mono sheet-chg ${chgClass(selected.change_1d)}`}>
                     {fmtPct(selected.change_1d, 2, true)} · {selected.date}
                   </div>
-                  <button
-                    type="button"
-                    className={`btn-soft ${favStocks.has(selected.code) ? 'is-ok' : ''}`}
-                    onClick={() => onToggleFavStock(selected.code)}
-                  >
-                    {favStocks.has(selected.code) ? '已收藏' : '加入收藏'}
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    {(selected.exch === 'SH' || selected.exch === 'SZ') && onOpenChart && (
+                      <button
+                        type="button"
+                        className="btn-ink"
+                        onClick={() =>
+                          onOpenChart({
+                            code: selected.code,
+                            name: selected.name,
+                            secid: `${selected.exch === 'SH' ? '1' : '0'}.${selected.code}`,
+                            exch: selected.exch as 'SH' | 'SZ',
+                            isEtf: false,
+                          })
+                        }
+                      >
+                        打开 K 线看盘 →
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`btn-soft ${favStocks.has(selected.code) ? 'is-ok' : ''}`}
+                      onClick={() => onToggleFavStock(selected.code)}
+                    >
+                      {favStocks.has(selected.code) ? '已收藏' : '加入收藏'}
+                    </button>
+                  </div>
                 </div>
               </header>
 
