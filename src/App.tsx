@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import type { BookStatus, GlobalSnapshot, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
+import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
 import { inferIsEtf, inferSecid } from './services/eastmoney';
@@ -243,6 +243,9 @@ export default function App() {
   const updateSmcConfig = (next: SmcPrefs) =>
     setState((s) => ({ ...s, proSmcConfig: next }));
 
+  const setMasterStyle = (pref: MasterStylePref) =>
+    setState((s) => ({ ...s, masterStylePref: pref }));
+
   const tickerItems = useMemo(() => {
     if (!globalSnap) return [];
     const byId = new Map(globalSnap.global_assets.map((a) => [a.id, a]));
@@ -363,8 +366,12 @@ export default function App() {
                 initialTarget={chartTarget}
                 watchlist={state.chartWatchlist}
                 darkMode={state.chartDark}
+                costLines={state.proCostLines}
+                masterStyle={state.masterStylePref}
                 onToggleDark={toggleChartDark}
                 onToggleWatch={toggleWatch}
+                onSetCostLine={setCostLine}
+                onChangeMasterStyle={setMasterStyle}
                 onJump={switchTab}
                 onOpenProChart={openInProChart}
                 onToast={showToast}
@@ -373,17 +380,20 @@ export default function App() {
             {tab === 'pro' && (
               <Suspense fallback={<div className="state-box">正在加载专业看盘终端（KLineChart + SMC）…</div>}>
                 <ProChartTab
+                  globalSnap={globalSnap}
                   initialTarget={chartTarget}
                   watchlist={state.chartWatchlist}
                   darkMode={state.proDark}
                   drawingsBySecid={state.proDrawings}
                   costLines={state.proCostLines}
                   smcConfig={state.proSmcConfig}
+                  masterStyle={state.masterStylePref}
                   onToggleDark={toggleProDark}
                   onToggleWatch={toggleWatch}
                   onSaveDrawings={saveDrawings}
                   onSetCostLine={setCostLine}
                   onUpdateSmcConfig={updateSmcConfig}
+                  onChangeMasterStyle={setMasterStyle}
                   onOpenSimpleChart={openInChart}
                   onToast={showToast}
                 />
@@ -410,6 +420,8 @@ export default function App() {
               <CompaniesTab
                 globalSnap={globalSnap}
                 favStocks={new Set(state.favStocks)}
+                masterStyle={state.masterStylePref}
+                onChangeMasterStyle={setMasterStyle}
                 onToggleFavStock={toggleFavStock}
                 onOpenChart={openInChart}
               />

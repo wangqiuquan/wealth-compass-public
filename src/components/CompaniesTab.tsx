@@ -1,10 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
-import type { GlobalSnapshot, StockItem, StockStyle, WatchItem } from '../types';
+import type { GlobalSnapshot, MasterStylePref, StockItem, StockStyle, WatchItem } from '../types';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor, toneColor } from '../format';
+import { MASTER_STYLES, evaluateCuratedStockMasters, type MasterReport } from '../services/masters';
 
 interface Props {
   globalSnap: GlobalSnapshot;
   favStocks: Set<string>;
+  masterStyle: MasterStylePref;
+  onChangeMasterStyle: (pref: MasterStylePref) => void;
   onToggleFavStock: (code: string) => void;
   onOpenChart?: (item: WatchItem) => void;
 }
@@ -299,9 +302,16 @@ function RevenueProfitBarChart({ stock }: { stock: StockItem }) {
   );
 }
 
-export function CompaniesTab({ globalSnap, favStocks, onToggleFavStock, onOpenChart }: Props) {
+export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMasterStyle, onToggleFavStock, onOpenChart }: Props) {
   const stocks = globalSnap.stocks;
   const th = globalSnap.thermometer;
+  const masterMap = useMemo(() => {
+    const m = new Map<string, MasterReport>();
+    for (const s of stocks) {
+      m.set(s.code, evaluateCuratedStockMasters(s, globalSnap, masterStyle));
+    }
+    return m;
+  }, [stocks, globalSnap, masterStyle]);
   const [styleFilter, setStyleFilter] = useState<StyleFilter>('all');
   const [sector, setSector] = useState<string>('全部行业');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
@@ -487,6 +497,11 @@ export function CompaniesTab({ globalSnap, favStocks, onToggleFavStock, onOpenCh
                     </span>
                     <span>ROE {fmtPct(st.ann_roe, 0)}</span>
                     <span className={chgClass(latestFin?.profit_yoy)}>利{fmtPct(latestFin?.profit_yoy, 0, true)}</span>
+                    {masterMap.get(st.code) && (
+                      <span className={`verdict-micro tone-${masterMap.get(st.code)!.verdictTone}`}>
+                        大师{masterMap.get(st.code)!.compositeScore}
+                      </span>
+                    )}
                   </div>
                 </button>
               );
@@ -560,6 +575,46 @@ export function CompaniesTab({ globalSnap, favStocks, onToggleFavStock, onOpenCh
                   )}
                 </div>
               )}
+
+              {selected && masterMap.get(selected.code) && (() => {
+                const mr = masterMap.get(selected.code)!;
+                return (
+                  <section className="sheet-section curated-masters-strip">
+                    <div className="sheet-sec-head masters-head-row">
+                      <div>
+                        <h3>投资大师初诊共识（{mr.compositeScore} 分）</h3>
+                        <span className="muted-sm">基于日频快照初诊；打开 K 线看盘可解锁 FCF/扣非/真实分红/趋势实时 6 大师全会诊</span>
+                      </div>
+                      <div className="style-switch-group">
+                        {MASTER_STYLES.map((st) => (
+                          <button
+                            key={st.key}
+                            type="button"
+                            className={`style-switch-btn ${masterStyle === st.key ? 'active' : ''}`}
+                            onClick={() => onChangeMasterStyle(st.key)}
+                          >
+                            {st.short}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="curated-masters-grid">
+                      {mr.verdicts.map((v) => (
+                        <div key={v.id} className="curated-master-pill">
+                          <div className="diag-top">
+                            <strong>{v.name}</strong>
+                            <span className={`verdict-pill mini tone-${v.tone}`}>{v.badge} {v.score}</span>
+                          </div>
+                          <span className="muted-sm">{v.signals.join(' · ')} — {v.comment}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="sheet-verdict">
+                      <strong>初诊建议：</strong>{mr.actionPlan}
+                    </p>
+                  </section>
+                );
+              })()}
 
               {diag && (
                 <section className="sheet-section">

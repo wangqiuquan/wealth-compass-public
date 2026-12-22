@@ -12,7 +12,7 @@ import {
   type ISeriesApi,
   type Time,
 } from 'lightweight-charts';
-import type { GlobalSnapshot, StockItem, WatchItem } from '../types';
+import type { GlobalSnapshot, MasterStylePref, StockCashflowRow, StockDividendRow, StockItem, WatchItem } from '../types';
 import type { TabKey } from '../App';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor } from '../format';
 import {
@@ -20,6 +20,8 @@ import {
   fetchIntradayTrends,
   fetchKline,
   fetchLiveQuote,
+  fetchStockCashflow,
+  fetchStockDividends,
   fetchStockFinancials,
   fetchZzshareValuationHistory,
   searchAShareAndEtf,
@@ -40,14 +42,26 @@ import {
   calcSMA,
   matchIndexForEtf,
 } from '../services/analysis';
+import {
+  MASTER_STYLES,
+  buildDeepHealth,
+  evaluateCostBasis,
+  evaluateEtfMasters,
+  evaluateStockMasters,
+  type MasterReport,
+} from '../services/masters';
 
 interface Props {
   globalSnap: GlobalSnapshot;
   initialTarget: WatchItem | null;
   watchlist: WatchItem[];
   darkMode: boolean;
+  costLines: Record<string, number>;
+  masterStyle: MasterStylePref;
   onToggleDark: () => void;
   onToggleWatch: (item: WatchItem) => void;
+  onSetCostLine: (secid: string, price: number | null) => void;
+  onChangeMasterStyle: (pref: MasterStylePref) => void;
   onJump: (tab: TabKey) => void;
   onOpenProChart?: (item: WatchItem) => void;
   onToast: (msg: string) => void;
@@ -75,14 +89,111 @@ const QUICK_PRESETS: WatchItem[] = [
 ];
 
 const FIN_GLOSSARY = [
-  { k: '营收', v: '主营业务总收入' },
+  { k: '营收/扣非', v: '主业收入与剔除补贴/卖资产后的真实利润' },
   { k: 'YoY', v: '同比去年增减（红涨绿跌）' },
-  { k: 'ROE', v: '净资产回报率，>15% 较优' },
-  { k: '毛利率', v: '定价权与产品壁垒' },
-  { k: '净利率', v: '扣费后净留存比例' },
-  { k: '负债率', v: '实体公司 <45% 较稳健' },
+  { k: 'ROE/ROIC', v: '股东与总投入资本回报率，>15% 较优' },
+  { k: '净现比', v: '经营现金流÷净利润，≥1.0 代表真金白银' },
+  { k: '毛利/净利', v: '定价壁垒与最终留存比例' },
+  { k: '负债率', v: '非金融 <45% 较稳健' },
   { k: 'EPS', v: '每股摊薄净利润' },
 ];
+
+function MastersRoundtableBlock({
+  report,
+  stylePref,
+  onChangeStyle,
+}: {
+  report: MasterReport;
+  stylePref: MasterStylePref;
+  onChangeStyle: (pref: MasterStylePref) => void;
+}) {
+  const colsClass = report.mode === 'etf' ? 'masters-grid-3' : 'masters-grid-6';
+  return (
+    <div className="sheet-section masters-section">
+      <div className="sheet-sec-head masters-head-row">
+        <div>
+          <h3>投资大师实时圆桌会诊与行动参考</h3>
+          <span className="muted-sm">
+            {report.mode === 'etf'
+              ? 'ETF 专属三派会诊（指数配置 + 周期温度 + 趋势动量），随实时行情与溢折率动态重算'
+              : '六大流派规则化蒸馏，联动实时股价、扣非、现金流、分红、大盘温度与技术均线'}
+          </span>
+        </div>
+        <div className="style-switch-group" role="group" aria-label="投资风格权重">
+          {MASTER_STYLES.map((st) => (
+            <button
+              key={st.key}
+              type="button"
+              className={`style-switch-btn ${stylePref === st.key ? 'active' : ''}`}
+              title={st.desc}
+              onClick={() => onChangeStyle(st.key)}
+            >
+              {st.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Composite Consensus Strip */}
+      <div className={`masters-consensus tone-${report.verdictTone}`}>
+        <div className="masters-comp-score-box">
+          <span className="muted-sm">加权综合分（{report.styleLabel}）</span>
+          <div className="masters-comp-num-row">
+            <strong className="mono">{report.compositeScore}</strong>
+            <span className={`verdict-pill tone-${report.verdictTone}`}>{report.verdictLabel}</span>
+          </div>
+          {report.dcaMultiple && (
+            <div className="masters-dca-chip mono">参考定投：{report.dcaMultiple}</div>
+          )}
+        </div>
+        <div className="masters-comp-plan">
+          <p className="masters-action-text">
+            <strong>实时行动节奏：</strong>{report.actionPlan}
+          </p>
+          {report.invalidationRules.length > 0 && (
+            <ul className="masters-redlines">
+              {report.invalidationRules.map((r, i) => (
+                <li key={i}>{r}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      {/* Individual Distilled Master Verdicts */}
+      <div className={colsClass}>
+        {report.verdicts.map((v) => (
+          <article key={v.id} className={`master-card tone-${v.tone}`}>
+            <div className="master-card-top">
+              <div>
+                <strong>{v.name}</strong>
+                <span className="master-school">{v.school} · 权重 {Math.round(v.weight * 100)}%</span>
+              </div>
+              <span className={`verdict-pill tone-${v.tone}`}>{v.badge}</span>
+            </div>
+            <div className="master-score-row mono">
+              <div className="master-bar-track">
+                <div className={`master-bar-fill tone-${v.tone}`} style={{ width: `${v.score}%` }} />
+              </div>
+              <strong>{v.score}</strong>
+            </div>
+            {v.signals.length > 0 && (
+              <div className="master-signals mono">
+                {v.signals.map((sig, idx) => (
+                  <span key={idx}>{sig}</span>
+                ))}
+              </div>
+            )}
+            <p className="master-comment">{v.comment}</p>
+            {v.quote && <p className="master-quote">“{v.quote}”</p>}
+          </article>
+        ))}
+      </div>
+
+      <p className="masters-disclaimer">{report.disclaimer}</p>
+    </div>
+  );
+}
 
 function formatBarTime(t: Time, isIntraday: boolean): string {
   if (typeof t === 'string') return t;
@@ -277,8 +388,12 @@ export function ChartTerminalTab({
   initialTarget,
   watchlist,
   darkMode,
+  costLines,
+  masterStyle,
   onToggleDark,
   onToggleWatch,
+  onSetCostLine,
+  onChangeMasterStyle,
   onJump,
   onOpenProChart,
   onToast,
@@ -311,8 +426,11 @@ export function ChartTerminalTab({
   const [dailyBars, setDailyBars] = useState<KlineBar[]>([]);
   const [weeklyBars, setWeeklyBars] = useState<KlineBar[]>([]);
   const [financials, setFinancials] = useState<StockItem['financials']>([]);
+  const [cashflow, setCashflow] = useState<StockCashflowRow[]>([]);
+  const [dividends, setDividends] = useState<StockDividendRow[]>([]);
   const [valHistory, setValHistory] = useState<ValuationPoint[]>([]);
   const [navInfo, setNavInfo] = useState<EtfNavInfo | null>(null);
+  const [costDraft, setCostDraft] = useState('');
   const [loadingChart, setLoadingChart] = useState(true);
   const [loadingAnalysis, setLoadingAnalysis] = useState(true);
   const [chartErr, setChartErr] = useState<string | null>(null);
@@ -390,7 +508,13 @@ export function ChartTerminalTab({
     return () => window.clearInterval(t);
   }, [autoRefresh]);
 
-  // Fetch symbol core data (quote, dailyBars, weeklyBars, financials or ETF nav)
+  // Sync costDraft with persisted costLine when switching symbol
+  useEffect(() => {
+    const saved = costLines[target.secid];
+    setCostDraft(saved !== undefined && saved > 0 ? String(saved) : '');
+  }, [target.secid, costLines]);
+
+  // Fetch symbol core data (quote, dailyBars, weeklyBars, financials + cashflow + dividends or ETF nav)
   useEffect(() => {
     let alive = true;
     setLoadingAnalysis(true);
@@ -399,6 +523,8 @@ export function ChartTerminalTab({
     setDailyBars([]);
     setWeeklyBars([]);
     setFinancials([]);
+    setCashflow([]);
+    setDividends([]);
     setValHistory([]);
     setNavInfo(null);
 
@@ -414,8 +540,10 @@ export function ChartTerminalTab({
       fetchKline(target.secid, 102, 1, 265),
       target.isEtf ? fetchEtfNavEstimate(target.code) : fetchStockFinancials(target.code, target.exch).catch(() => []),
       !target.isEtf && !hasCuratedVal ? fetchZzshareValuationHistory(target.code, target.exch) : Promise.resolve([]),
+      !target.isEtf ? fetchStockCashflow(target.code, target.exch) : Promise.resolve([]),
+      !target.isEtf ? fetchStockDividends(target.code, target.exch) : Promise.resolve([]),
     ])
-      .then(([q, dBars, wBars, extra, vHist]) => {
+      .then(([q, dBars, wBars, extra, vHist, cfRows, divRows]) => {
         if (!alive) return;
         setQuote(q);
         setDailyBars(dBars);
@@ -425,6 +553,8 @@ export function ChartTerminalTab({
         } else {
           setFinancials(extra as StockItem['financials']);
           setValHistory(vHist as ValuationPoint[]);
+          setCashflow(cfRows as StockCashflowRow[]);
+          setDividends(divRows as StockDividendRow[]);
         }
         setLoadingAnalysis(false);
       })
@@ -779,9 +909,76 @@ export function ChartTerminalTab({
     () => (quote && target.isEtf ? buildEtfMetrics(quote, weeklyBars, dailyBars, navInfo, matchedIndex) : null),
     [quote, target.isEtf, weeklyBars, dailyBars, navInfo, matchedIndex],
   );
+  const deepHealth = useMemo(
+    () =>
+      quote && !target.isEtf && liveStockAnalysis
+        ? buildDeepHealth({
+            quote,
+            financials,
+            cashflow,
+            dividends,
+            peBands: liveStockAnalysis.peBands,
+            pbBands: liveStockAnalysis.pbBands,
+            priceBands: liveStockAnalysis.priceBands,
+            pe5yPct: liveStockAnalysis.pe5yPct,
+            pb5yPct: liveStockAnalysis.pb5yPct,
+            cn10y: globalSnap.treasury?.cn10y,
+            sectorHint: curatedMatch?.sector || quote.sector,
+          })
+        : null,
+    [quote, target.isEtf, liveStockAnalysis, financials, cashflow, dividends, globalSnap.treasury?.cn10y, curatedMatch?.sector],
+  );
+  const masterReport = useMemo(() => {
+    if (!quote) return null;
+    if (target.isEtf && etfMetrics) {
+      return evaluateEtfMasters({
+        quote,
+        etfMetrics,
+        matchedIndex,
+        techDiag,
+        thermometerTemp: globalSnap.thermometer.temperature,
+        cn10y: globalSnap.treasury?.cn10y,
+        stylePref: masterStyle,
+      });
+    }
+    if (!target.isEtf && liveStockAnalysis && deepHealth) {
+      return evaluateStockMasters({
+        quote,
+        financials,
+        deep: deepHealth,
+        annRoe: liveStockAnalysis.annRoe,
+        pe5yPct: liveStockAnalysis.pe5yPct,
+        pb5yPct: liveStockAnalysis.pb5yPct,
+        price5yPct: liveStockAnalysis.price5yPct,
+        techDiag,
+        thermometerTemp: globalSnap.thermometer.temperature,
+        stylePref: masterStyle,
+      });
+    }
+    return null;
+  }, [quote, target.isEtf, etfMetrics, matchedIndex, techDiag, globalSnap.thermometer.temperature, globalSnap.treasury?.cn10y, masterStyle, liveStockAnalysis, deepHealth, financials]);
+
+  const dec = quote?.decimals ?? (target.isEtf ? 3 : 2);
+  const costBasisNum = useMemo(() => {
+    const draft = Number(costDraft);
+    if (costDraft.trim() !== '' && Number.isFinite(draft) && draft > 0) return draft;
+    const saved = costLines[target.secid];
+    if (saved && saved > 0) return saved;
+    return quote?.price && quote.price > 0 ? quote.price : null;
+  }, [costDraft, costLines, target.secid, quote?.price]);
+  const costEval = useMemo(() => {
+    if (!quote || !costBasisNum || !deepHealth) return null;
+    return evaluateCostBasis({
+      costPrice: costBasisNum,
+      currentPrice: quote.price,
+      anchors: deepHealth.priceAnchors,
+      sup60: techDiag.sup60,
+      res60: techDiag.res60,
+      decimals: dec,
+    });
+  }, [quote, costBasisNum, deepHealth, techDiag.sup60, techDiag.res60, dec]);
 
   const isWatched = watchlist.some((w) => w.secid === target.secid);
-  const dec = quote?.decimals ?? (target.isEtf ? 3 : 2);
   const displayName = quote?.name || target.name;
   const activeBar = hoverInfo
     ? hoverInfo
@@ -1209,6 +1406,15 @@ export function ChartTerminalTab({
               </div>
             )}
 
+            {/* ETF 3-Master Roundtable */}
+            {masterReport && (
+              <MastersRoundtableBlock
+                report={masterReport}
+                stylePref={masterStyle}
+                onChangeStyle={onChangeMasterStyle}
+              />
+            )}
+
             {/* 4-Card ETF Diagnosis */}
             <div className="sheet-section">
               <div className="sheet-sec-head">
@@ -1275,10 +1481,100 @@ export function ChartTerminalTab({
               </div>
             )}
 
-            {/* 4-Dimension Plain-Chinese Diagnosis */}
+            {/* 6-Master Live Roundtable & Action Rhythm */}
+            {masterReport && (
+              <MastersRoundtableBlock
+                report={masterReport}
+                stylePref={masterStyle}
+                onChangeStyle={onChangeMasterStyle}
+              />
+            )}
+
+            {/* Custom Buy-Price / Cost-Basis Margin of Safety & Reward/Risk */}
+            {costEval && deepHealth && (
+              <div className="sheet-section cost-calc-section">
+                <div className="sheet-sec-head">
+                  <div>
+                    <h3>我的买入价 · 安全边际与盈亏比测算</h3>
+                    <span className="muted-sm">与「专业看盘」持仓成本线共享本地存储；留空默认按实时价试算</span>
+                  </div>
+                  <div className="cost-input-bar">
+                    <input
+                      type="number"
+                      step="0.01"
+                      className="input mono cost-input"
+                      placeholder={`现价 ${quote.price.toFixed(dec)}`}
+                      value={costDraft}
+                      onChange={(e) => setCostDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-ink"
+                      onClick={() => {
+                        const v = Number(costDraft);
+                        if (Number.isFinite(v) && v > 0) {
+                          onSetCostLine(target.secid, v);
+                          onToast(`已同步成本线 ¥${v.toFixed(dec)}（专业看盘可见虚线）`);
+                        } else {
+                          onSetCostLine(target.secid, quote.price);
+                          setCostDraft(quote.price.toFixed(dec));
+                          onToast(`已按现价 ¥${quote.price.toFixed(dec)} 设为成本线`);
+                        }
+                      }}
+                    >
+                      保存至成本线
+                    </button>
+                    {costLines[target.secid] !== undefined && (
+                      <button
+                        type="button"
+                        className="btn-soft"
+                        onClick={() => {
+                          onSetCostLine(target.secid, null);
+                          setCostDraft('');
+                          onToast('已清除成本线');
+                        }}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="kpi-ledger-4">
+                  <div>
+                    <span>测算买入价 / 浮盈亏</span>
+                    <strong className={`mono ${chgClass(costEval.pnlPct)}`}>
+                      ¥{costEval.costPrice.toFixed(dec)} ({fmtPct(costEval.pnlPct, 2, true)})
+                    </strong>
+                    <small>{costLines[target.secid] ? '已同步至专业看盘虚线' : '试算模式'}</small>
+                  </div>
+                  <div>
+                    <span>相对合理中枢安全边际</span>
+                    <strong className={`mono ${costEval.marginVsFairPct !== null && costEval.marginVsFairPct > 0 ? 'down' : costEval.marginVsFairPct !== null && costEval.marginVsFairPct < -0.1 ? 'up' : ''}`}>
+                      {costEval.marginVsFairPct !== null ? `${costEval.marginVsFairPct >= 0 ? '便宜 ' : '溢价 '}${Math.abs(costEval.marginVsFairPct * 100).toFixed(1)}%` : '—'}
+                    </strong>
+                    <small>中枢价 ¥{deepHealth.priceAnchors.fairPx.toFixed(dec)}</small>
+                  </div>
+                  <div>
+                    <span>参考盈亏比</span>
+                    <strong className="mono accent-ink">
+                      {costEval.rewardRiskRatio !== null ? `${costEval.rewardRiskRatio.toFixed(2)} : 1` : '—'}
+                    </strong>
+                    <small>
+                      上沿 ¥{costEval.targetPrice?.toFixed(dec) ?? '—'} / 防守 ¥{costEval.riskPrice?.toFixed(dec) ?? '—'}
+                    </small>
+                  </div>
+                  <div>
+                    <span>纪律提示</span>
+                    <small className="cost-note-text">{costEval.note}</small>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 4-Dimension Plain-Chinese Diagnosis + Price Anchor Scale */}
             <div className="sheet-section">
               <div className="sheet-sec-head">
-                <h3>四维白话体检</h3>
+                <h3>四维白话体检与估值安全边际价锚</h3>
                 <span className="muted-sm">
                   {liveStockAnalysis.tags.length > 0 ? liveStockAnalysis.tags.join(' · ') : '把枯燥财报翻译成大白话（仅供参考）'}
                 </span>
@@ -1299,10 +1595,208 @@ export function ChartTerminalTab({
                   </div>
                 ))}
               </div>
-              <p className="sheet-verdict">
-                <strong>客观观察：</strong>{liveStockAnalysis.diagnosis.action_hint}
-              </p>
+
+              {deepHealth && (
+                <div className="price-anchor-box">
+                  <div className="anchor-meta-row">
+                    <span><strong>参考价格锚：</strong>{deepHealth.priceAnchors.modeLabel}</span>
+                    <span className="mono muted-sm">
+                      {deepHealth.priceAnchors.grahamNumber !== null ? `格雷厄姆数 ¥${deepHealth.priceAnchors.grahamNumber.toFixed(dec)} · ` : ''}
+                      10Y国债锚 {deepHealth.priceAnchors.cn10yPct.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="anchor-scale">
+                    <div className="anchor-track">
+                      <span className="anchor-zone cheap" />
+                      <span className="anchor-zone fair" />
+                      <span className="anchor-zone pricey" />
+                      <span
+                        className="anchor-marker"
+                        style={{ left: `${deepHealth.priceAnchors.positionPct}%` }}
+                        title={`当前价 ¥${quote.price.toFixed(dec)}`}
+                      >
+                        <em className="mono">现 ¥{quote.price.toFixed(dec)}</em>
+                      </span>
+                    </div>
+                    <div className="anchor-ticks mono">
+                      <span>便宜区 (20分位) <strong>¥{deepHealth.priceAnchors.cheapPx.toFixed(dec)}</strong></span>
+                      <span>合理中枢 (50分位) <strong>¥{deepHealth.priceAnchors.fairPx.toFixed(dec)}</strong></span>
+                      <span>偏贵警戒 (80分位) <strong>¥{deepHealth.priceAnchors.expensivePx.toFixed(dec)}</strong></span>
+                    </div>
+                  </div>
+                  <p className="sheet-verdict">
+                    <strong>客观观察：</strong>{liveStockAnalysis.diagnosis.action_hint} {deepHealth.priceAnchors.plainNote}
+                  </p>
+                </div>
+              )}
             </div>
+
+            {/* Deep Cashflow / Profit Quality & Red-Flag Risk Scanner */}
+            {deepHealth && (
+              <div className="sheet-section">
+                <div className="sheet-sec-head">
+                  <h3>利润含金量、现金流与自动排雷体检</h3>
+                  <span className="muted-sm">
+                    红牌 {deepHealth.dangerCount} · 提醒 {deepHealth.warnCount}（区分“真进账的现金”与“纸面利润”）
+                  </span>
+                </div>
+                <div className="kpi-ledger-6">
+                  <div>
+                    <span>扣非净利 / 占比</span>
+                    <strong className={`mono ${deepHealth.deductProfitYi !== null && deepHealth.deductProfitYi < 0 ? 'up' : ''}`}>
+                      {deepHealth.deductProfitYi !== null ? `${deepHealth.deductProfitYi.toFixed(1)}亿` : '—'}
+                      {deepHealth.deductRatio !== null && <small> ({(deepHealth.deductRatio * 100).toFixed(0)}%)</small>}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>经营现金流 (OCF)</span>
+                    <strong className={`mono ${deepHealth.latestOcfYi !== null && deepHealth.latestOcfYi < 0 ? 'up' : ''}`}>
+                      {deepHealth.latestOcfYi !== null ? `${deepHealth.latestOcfYi.toFixed(1)}亿` : '—'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>自由现金流 / 收益率</span>
+                    <strong className={`mono ${deepHealth.latestFcfYi !== null && deepHealth.latestFcfYi < 0 ? 'up' : ''}`}>
+                      {deepHealth.latestFcfYi !== null ? `${deepHealth.latestFcfYi.toFixed(1)}亿` : '—'}
+                      {deepHealth.fcfYield !== null && <small> ({(deepHealth.fcfYield * 100).toFixed(1)}%)</small>}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>净现比 / 收现比</span>
+                    <strong className="mono">
+                      {deepHealth.ncoToProfit !== null ? deepHealth.ncoToProfit.toFixed(2) : '—'}
+                      {deepHealth.ocfToRev !== null && <small> / {(deepHealth.ocfToRev * 100).toFixed(0)}%</small>}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>年化 ROIC</span>
+                    <strong className="mono">
+                      {deepHealth.isFinancial ? '金融不适用' : deepHealth.annRoic !== null ? fmtPct(deepHealth.annRoic, 1) : '—'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>流动/速动 · 应收天数</span>
+                    <strong className="mono">
+                      {deepHealth.isFinancial
+                        ? '金融不适用'
+                        : `${deepHealth.currentRatio !== null ? deepHealth.currentRatio.toFixed(2) : '—'}/${deepHealth.quickRatio !== null ? deepHealth.quickRatio.toFixed(2) : '—'}`}
+                      {!deepHealth.isFinancial && deepHealth.arDays !== null && <small> · {deepHealth.arDays.toFixed(0)}天</small>}
+                    </strong>
+                  </div>
+                </div>
+                <div className="redflag-list">
+                  {deepHealth.redFlags.map((rf, i) => (
+                    <div key={i} className={`redflag-item level-${rf.level}`}>
+                      <span className="redflag-badge">
+                        {rf.level === 'danger' ? '红牌' : rf.level === 'warn' ? '提醒' : '通过'}
+                      </span>
+                      <div>
+                        <strong>{rf.title}</strong>
+                        <p>{rf.detail}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* DuPont 3-Factor Breakdown + Real Dividend Yield & History */}
+            {deepHealth && (
+              <div className="dual-ledger-grid">
+                <div className="sheet-section">
+                  <div className="sheet-sec-head">
+                    <h3>杜邦三因子拆解（ROE 从哪来？）</h3>
+                    <span className="signal-tag tone-mid">{deepHealth.dupont.archetype}</span>
+                  </div>
+                  <div className="dupont-eq-box mono">
+                    <div className="dupont-cell">
+                      <span>年化 ROE</span>
+                      <strong className="accent-ink">
+                        {liveStockAnalysis.annRoe !== null
+                          ? fmtPct(liveStockAnalysis.annRoe, 1)
+                          : deepHealth.dupont.impliedRoe !== null
+                          ? fmtPct(deepHealth.dupont.impliedRoe, 1)
+                          : '—'}
+                      </strong>
+                    </div>
+                    <span className="dupont-op">=</span>
+                    <div className="dupont-cell">
+                      <span>销售净利率</span>
+                      <strong>{deepHealth.dupont.netMargin !== null ? fmtPct(deepHealth.dupont.netMargin, 1) : '—'}</strong>
+                      <small>靠产品多赚钱</small>
+                    </div>
+                    <span className="dupont-op">×</span>
+                    <div className="dupont-cell">
+                      <span>总资产周转率</span>
+                      <strong>{deepHealth.dupont.assetTurnover !== null ? `${deepHealth.dupont.assetTurnover.toFixed(2)}次` : '—'}</strong>
+                      <small>靠效率快周转</small>
+                    </div>
+                    <span className="dupont-op">×</span>
+                    <div className="dupont-cell">
+                      <span>权益乘数</span>
+                      <strong>{deepHealth.dupont.equityMultiplier !== null ? `${deepHealth.dupont.equityMultiplier.toFixed(2)}倍` : '—'}</strong>
+                      <small>靠杠杆放大</small>
+                    </div>
+                  </div>
+                  <p className="sheet-verdict">{deepHealth.dupont.plainNote}</p>
+                </div>
+
+                <div className="sheet-section">
+                  <div className="sheet-sec-head">
+                    <h3>真金白银分红与股息率对比</h3>
+                    <span className="muted-sm mono">
+                      对比中国 10Y 国债 {deepHealth.priceAnchors.cn10yPct.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="div-compare-box">
+                    <div className="div-kpi-row">
+                      <div>
+                        <span>近12个月 TTM 股息率</span>
+                        <strong className="mono accent-ink">{(deepHealth.ttmDivYield * 100).toFixed(2)}%</strong>
+                        <small className="mono">
+                          {deepHealth.ttmDivPerShare > 0 ? `每股派 ¥${deepHealth.ttmDivPerShare.toFixed(2)}` : deepHealth.lastDivYear ? `最后分红 ${deepHealth.lastDivYear}年` : '暂无分红'}
+                        </small>
+                      </div>
+                      <div>
+                        <span>相对 10 年国债倍数</span>
+                        <strong className="mono">
+                          {deepHealth.divVsBondMultiple !== null ? `${deepHealth.divVsBondMultiple.toFixed(2)} 倍` : '—'}
+                        </strong>
+                        <small>
+                          {deepHealth.divPayoutRatio !== null ? `估算分红率 ${(Math.min(1.5, deepHealth.divPayoutRatio) * 100).toFixed(0)}%` : '分红率待年报确认'}
+                        </small>
+                      </div>
+                    </div>
+                    {deepHealth.recentDividends.length > 0 ? (
+                      <div className="table-scroll">
+                        <table className="data-table compact">
+                          <thead>
+                            <tr>
+                              <th>报告期</th>
+                              <th>除权日</th>
+                              <th>方案</th>
+                              <th>进度</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {deepHealth.recentDividends.map((dv, idx) => (
+                              <tr key={`${dv.report_date}-${idx}`}>
+                                <td className="mono">{dv.report_date.slice(0, 7)}</td>
+                                <td className="mono">{dv.ex_date || '待定'}</td>
+                                <td className="mono">{dv.plan.replace(/\(.*\)/, '')}</td>
+                                <td className="muted-sm">{dv.progress || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="muted-sm" style={{ padding: '10px 0' }}>暂未查到近期现金分红记录。</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 6 KPI Ledger */}
             <div className="kpi-ledger-6">
@@ -1381,8 +1875,11 @@ export function ChartTerminalTab({
                       <th className="num">营收(亿)</th>
                       <th className="num">营收YoY</th>
                       <th className="num">净利(亿)</th>
+                      <th className="num">扣非(亿)</th>
                       <th className="num">净利YoY</th>
                       <th className="num">ROE</th>
+                      <th className="num">ROIC</th>
+                      <th className="num">净现比</th>
                       <th className="num">毛利率</th>
                       <th className="num">净利率</th>
                       <th className="num">负债率</th>
@@ -1396,8 +1893,13 @@ export function ChartTerminalTab({
                         <td className="num mono">{fmtNum(f.revenue_yi, 1)}</td>
                         <td className={`num mono ${chgClass(f.revenue_yoy)}`}>{fmtPct(f.revenue_yoy, 1, true)}</td>
                         <td className="num mono">{fmtNum(f.profit_yi, 1)}</td>
+                        <td className="num mono">{fmtNum(f.deduct_profit_yi ?? null, 1)}</td>
                         <td className={`num mono ${chgClass(f.profit_yoy)}`}>{fmtPct(f.profit_yoy, 1, true)}</td>
                         <td className="num mono">{fmtPct(f.roe, 1)}</td>
+                        <td className="num mono">{fmtPct(f.roic ?? null, 1)}</td>
+                        <td className={`num mono ${f.ocf_to_profit !== null && f.ocf_to_profit !== undefined && f.ocf_to_profit < 0.7 ? 'up' : ''}`}>
+                          {f.ocf_to_profit !== null && f.ocf_to_profit !== undefined ? f.ocf_to_profit.toFixed(2) : '—'}
+                        </td>
                         <td className="num mono">{fmtPct(f.gross_margin, 1)}</td>
                         <td className="num mono">{fmtPct(f.net_margin, 1)}</td>
                         <td className="num mono">{fmtPct(f.debt_ratio, 1)}</td>
@@ -1406,7 +1908,7 @@ export function ChartTerminalTab({
                     ))}
                     {financials.length === 0 && (
                       <tr>
-                        <td colSpan={10} className="muted-sm" style={{ textAlign: 'center', padding: 20 }}>
+                        <td colSpan={13} className="muted-sm" style={{ textAlign: 'center', padding: 20 }}>
                           暂未获取到该标的 F10 财报数据
                         </td>
                       </tr>

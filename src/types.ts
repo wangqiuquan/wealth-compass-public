@@ -141,7 +141,42 @@ export interface StockFinancial {
   debt_ratio: number | null;
   eps: number | null;
   bps: number | null;
+  deduct_profit_yi?: number | null;
+  deduct_profit_yoy?: number | null;
+  roic?: number | null;
+  roa?: number | null;
+  current_ratio?: number | null;
+  quick_ratio?: number | null;
+  ar_days?: number | null;
+  inv_days?: number | null;
+  asset_turn_days?: number | null;
+  ocf_per_share?: number | null;
+  ocf_to_rev?: number | null;
+  ocf_to_profit?: number | null;
+  ocf_yi?: number | null;
+  total_assets_yi?: number | null;
+  total_equity_yi?: number | null;
 }
+
+export interface StockCashflowRow {
+  report_date: string;
+  period: string;
+  ocf_yi: number | null;
+  capex_yi: number | null;
+  fcf_yi: number | null;
+  invest_cf_yi: number | null;
+  finance_cf_yi: number | null;
+}
+
+export interface StockDividendRow {
+  report_date: string;
+  ex_date: string | null;
+  pretax_rmb_per_10: number;
+  plan: string;
+  progress: string;
+}
+
+export type MasterStylePref = 'balanced' | 'value' | 'growth' | 'momentum';
 
 export interface PlainDiagnosis {
   valuation_badge: string;
@@ -312,4 +347,5 @@ export interface UserState {
   proDrawings: Record<string, SavedDrawing[]>;
   proCostLines: Record<string, number>;
   proSmcConfig: SmcPrefs;
+  masterStylePref: MasterStylePref;
 }

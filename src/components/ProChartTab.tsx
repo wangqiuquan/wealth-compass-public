@@ -9,30 +9,54 @@ import {
   type DeepPartial,
   type Styles,
 } from 'klinecharts';
-import type { SavedDrawing, SmcPrefs, WatchItem } from '../types';
+import type { GlobalSnapshot, MasterStylePref, SavedDrawing, SmcPrefs, StockCashflowRow, StockDividendRow, StockFinancial, WatchItem } from '../types';
 import { chgClass, fmtPct } from '../format';
 import {
+  fetchEtfNavEstimate,
   fetchKline,
   fetchLiveQuote,
+  fetchStockCashflow,
+  fetchStockDividends,
+  fetchStockFinancials,
+  fetchZzshareValuationHistory,
   searchAShareAndEtf,
+  type EtfNavInfo,
   type KlineBar,
   type LiveQuote,
   type SearchCandidate,
+  type ValuationPoint,
 } from '../services/eastmoney';
+import {
+  buildEtfMetrics,
+  buildLiveStockAnalysis,
+  buildTechnicalDiagnosis,
+  matchIndexForEtf,
+} from '../services/analysis';
+import {
+  MASTER_STYLES,
+  buildDeepHealth,
+  evaluateCostBasis,
+  evaluateEtfMasters,
+  evaluateStockMasters,
+  type DeepHealthReport,
+} from '../services/masters';
 import { computeSmc, type SmcBar, type SmcOutput } from '../services/smc';
 
 interface Props {
+  globalSnap: GlobalSnapshot;
   initialTarget: WatchItem | null;
   watchlist: WatchItem[];
   darkMode: boolean;
   drawingsBySecid: Record<string, SavedDrawing[]>;
   costLines: Record<string, number>;
   smcConfig: SmcPrefs;
+  masterStyle: MasterStylePref;
   onToggleDark: () => void;
   onToggleWatch: (item: WatchItem) => void;
   onSaveDrawings: (secid: string, drawings: SavedDrawing[]) => void;
   onSetCostLine: (secid: string, price: number | null) => void;
   onUpdateSmcConfig: (next: SmcPrefs) => void;
+  onChangeMasterStyle: (pref: MasterStylePref) => void;
   onOpenSimpleChart: (item: WatchItem) => void;
   onToast: (msg: string) => void;
 }
@@ -682,17 +706,20 @@ function ProChartPane({
    ========================================================================== */
 
 export default function ProChartTab({
+  globalSnap,
   initialTarget,
   watchlist,
   darkMode,
   drawingsBySecid,
   costLines,
   smcConfig,
+  masterStyle,
   onToggleDark,
   onToggleWatch,
   onSaveDrawings,
   onSetCostLine,
   onUpdateSmcConfig,
+  onChangeMasterStyle,
   onOpenSimpleChart,
   onToast,
 }: Props) {
@@ -715,7 +742,7 @@ export default function ProChartTab({
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
-  const [sideTab, setSideTab] = useState<'smc' | 'watch'>('smc');
+  const [sideTab, setSideTab] = useState<'smc' | 'masters' | 'watch'>('smc');
   const [smcMenuOpen, setSmcMenuOpen] = useState(false);
   const [indMenuOpen, setIndMenuOpen] = useState(false);
   const [costMenuOpen, setCostMenuOpen] = useState(false);
@@ -723,6 +750,20 @@ export default function ProChartTab({
 
   const [quotesMap, setQuotesMap] = useState<Record<string, LiveQuote | null>>({});
   const [smcMap, setSmcMap] = useState<Record<string, SmcOutput | null>>({});
+
+  // Cached fundamental/master bundle per secid for right-rail "大师会诊" tab
+  interface MasterBundle {
+    dailyBars: KlineBar[];
+    weeklyBars: KlineBar[];
+    financials: StockFinancial[];
+    cashflow: StockCashflowRow[];
+    dividends: StockDividendRow[];
+    valHistory: ValuationPoint[];
+    navInfo: EtfNavInfo | null;
+  }
+  const masterCacheRef = useRef<Map<string, MasterBundle>>(new Map());
+  const [activeBundle, setActiveBundle] = useState<MasterBundle | null>(null);
+  const [loadingMaster, setLoadingMaster] = useState(false);
 
   // Search box
   const [query, setQuery] = useState('');
@@ -734,6 +775,112 @@ export default function ProChartTab({
   const activeQuote = quotesMap[activePane.id] || null;
   const activeSmc = smcMap[activePane.id] || null;
   const activeCost = costLines[activePane.target.secid] ?? null;
+
+  // Lazy-fetch fundamental bundle only when "大师会诊" tab is opened
+  useEffect(() => {
+    if (!sideOpen || sideTab !== 'masters') return;
+    const t = activePane.target;
+    const cached = masterCacheRef.current.get(t.secid);
+    if (cached) {
+      setActiveBundle(cached);
+      setLoadingMaster(false);
+      return;
+    }
+    let alive = true;
+    setLoadingMaster(true);
+    setActiveBundle(null);
+    const hasCuratedVal =
+      !t.isEtf &&
+      globalSnap.stocks.some(
+        (s) => s.code === t.code && s.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 20,
+      );
+
+    Promise.all([
+      fetchKline(t.secid, 101, 1, 260).catch(() => []),
+      fetchKline(t.secid, 102, 1, 260).catch(() => []),
+      t.isEtf ? Promise.resolve([]) : fetchStockFinancials(t.code, t.exch).catch(() => []),
+      t.isEtf ? Promise.resolve([]) : fetchStockCashflow(t.code, t.exch),
+      t.isEtf ? Promise.resolve([]) : fetchStockDividends(t.code, t.exch),
+      !t.isEtf && !hasCuratedVal ? fetchZzshareValuationHistory(t.code, t.exch) : Promise.resolve([]),
+      t.isEtf ? fetchEtfNavEstimate(t.code) : Promise.resolve(null),
+    ]).then(([dBars, wBars, fin, cf, dv, vh, nav]) => {
+      if (!alive) return;
+      const bundle: MasterBundle = {
+        dailyBars: dBars as KlineBar[],
+        weeklyBars: wBars as KlineBar[],
+        financials: fin as StockFinancial[],
+        cashflow: cf as StockCashflowRow[],
+        dividends: dv as StockDividendRow[],
+        valHistory: vh as ValuationPoint[],
+        navInfo: nav as EtfNavInfo | null,
+      };
+      masterCacheRef.current.set(t.secid, bundle);
+      setActiveBundle(bundle);
+      setLoadingMaster(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sideOpen, sideTab, activePane.target, globalSnap.stocks]);
+
+  const activeMasterBundle = useMemo(() => {
+    if (!activeQuote || !activeBundle) return null;
+    const t = activePane.target;
+    const tech = buildTechnicalDiagnosis(activeBundle.dailyBars, activeQuote);
+    if (t.isEtf) {
+      const idx = matchIndexForEtf(t.code, activeQuote.name || t.name, globalSnap.indices);
+      const em = buildEtfMetrics(activeQuote, activeBundle.weeklyBars, activeBundle.dailyBars, activeBundle.navInfo, idx);
+      const report = evaluateEtfMasters({
+        quote: activeQuote,
+        etfMetrics: em,
+        matchedIndex: idx,
+        techDiag: tech,
+        thermometerTemp: globalSnap.thermometer.temperature,
+        cn10y: globalSnap.treasury?.cn10y,
+        stylePref: masterStyle,
+      });
+      return { report, deep: null as DeepHealthReport | null, costEval: null };
+    }
+    const curatedMatch = globalSnap.stocks.find((s) => s.code === t.code) ?? null;
+    const live = buildLiveStockAnalysis(activeQuote, activeBundle.financials, activeBundle.weeklyBars, curatedMatch, activeBundle.valHistory);
+    const deep = buildDeepHealth({
+      quote: activeQuote,
+      financials: activeBundle.financials,
+      cashflow: activeBundle.cashflow,
+      dividends: activeBundle.dividends,
+      peBands: live.peBands,
+      pbBands: live.pbBands,
+      priceBands: live.priceBands,
+      pe5yPct: live.pe5yPct,
+      pb5yPct: live.pb5yPct,
+      cn10y: globalSnap.treasury?.cn10y,
+      sectorHint: curatedMatch?.sector || activeQuote.sector,
+    });
+    const report = evaluateStockMasters({
+      quote: activeQuote,
+      financials: activeBundle.financials,
+      deep,
+      annRoe: live.annRoe,
+      pe5yPct: live.pe5yPct,
+      pb5yPct: live.pb5yPct,
+      price5yPct: live.price5yPct,
+      techDiag: tech,
+      thermometerTemp: globalSnap.thermometer.temperature,
+      stylePref: masterStyle,
+    });
+    const costEval =
+      activeCost && activeCost > 0
+        ? evaluateCostBasis({
+            costPrice: activeCost,
+            currentPrice: activeQuote.price,
+            anchors: deep.priceAnchors,
+            sup60: tech.sup60,
+            res60: tech.res60,
+            decimals: activeQuote.decimals,
+          })
+        : null;
+    return { report, deep, costEval };
+  }, [activeQuote, activeBundle, activePane.target, globalSnap, masterStyle, activeCost]);
 
   // Sync external initial target
   useEffect(() => {
@@ -1154,14 +1301,98 @@ export default function ProChartTab({
           <aside className="pro-side-panel">
             <div className="pro-side-tabs">
               <button type="button" className={sideTab === 'smc' ? 'active' : ''} onClick={() => setSideTab('smc')}>
-                SMC 白话解读
+                SMC 解读
+              </button>
+              <button type="button" className={sideTab === 'masters' ? 'active' : ''} onClick={() => setSideTab('masters')}>
+                大师会诊
               </button>
               <button type="button" className={sideTab === 'watch' ? 'active' : ''} onClick={() => setSideTab('watch')}>
                 自选 ({watchlist.length})
               </button>
             </div>
 
-            {sideTab === 'smc' ? (
+            {sideTab === 'masters' ? (
+              <div className="pro-smc-panel pro-masters-panel">
+                <div className="pro-smc-head">
+                  <strong>{activeQuote?.name || activePane.target.name}</strong>
+                  <span className="mono muted-sm">{activePane.target.code}</span>
+                </div>
+
+                <div className="pro-style-row">
+                  {MASTER_STYLES.map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      className={`pro-chip ${masterStyle === st.key ? 'active' : ''}`}
+                      onClick={() => onChangeMasterStyle(st.key)}
+                    >
+                      {st.short}
+                    </button>
+                  ))}
+                </div>
+
+                {loadingMaster && <div className="muted-sm">正在抓取 F10 财报、现金流与分红…</div>}
+                {!loadingMaster && activeMasterBundle ? (
+                  <>
+                    <div className={`pro-smc-bias tone-${activeMasterBundle.report.verdictTone}`}>
+                      <span>综合 {activeMasterBundle.report.compositeScore} 分</span>
+                      <strong>{activeMasterBundle.report.verdictLabel}</strong>
+                    </div>
+
+                    {activeMasterBundle.report.dcaMultiple && (
+                      <div className="pro-smc-kv">
+                        <span>定投节奏</span>
+                        <strong className="mono">{activeMasterBundle.report.dcaMultiple}</strong>
+                      </div>
+                    )}
+
+                    {activeMasterBundle.deep && (activeMasterBundle.deep.dangerCount > 0 || activeMasterBundle.deep.warnCount > 0) && (
+                      <div className={`pro-flag-strip ${activeMasterBundle.deep.dangerCount > 0 ? 'is-danger' : 'is-warn'}`}>
+                        财务排雷：红牌 {activeMasterBundle.deep.dangerCount} · 提醒 {activeMasterBundle.deep.warnCount}
+                      </div>
+                    )}
+
+                    {activeMasterBundle.costEval && (
+                      <div className="pro-cost-mini mono">
+                        成本 ¥{activeMasterBundle.costEval.costPrice.toFixed(activeQuote?.decimals ?? 2)} · 盈亏{' '}
+                        <span className={chgClass(activeMasterBundle.costEval.pnlPct)}>
+                          {fmtPct(activeMasterBundle.costEval.pnlPct, 1, true)}
+                        </span>
+                        {activeMasterBundle.costEval.marginVsFairPct !== null && (
+                          <> · 距中枢 {activeMasterBundle.costEval.marginVsFairPct >= 0 ? '折价' : '溢价'}{Math.abs(activeMasterBundle.costEval.marginVsFairPct * 100).toFixed(0)}%</>
+                        )}
+                      </div>
+                    )}
+
+                    <p className="pro-master-plan">{activeMasterBundle.report.actionPlan}</p>
+
+                    <div className="pro-master-list">
+                      {activeMasterBundle.report.verdicts.map((v) => (
+                        <div key={v.id} className="pro-master-row">
+                          <div className="pro-master-row-top">
+                            <strong>{v.name}</strong>
+                            <span className={`verdict-pill mini tone-${v.tone}`}>
+                              {v.badge} {v.score}
+                            </span>
+                          </div>
+                          <p>{v.comment}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="pro-jump-btn"
+                      onClick={() => onOpenSimpleChart(activePane.target)}
+                    >
+                      去「看盘」看完整杜邦/分红/财报 →
+                    </button>
+                  </>
+                ) : !loadingMaster ? (
+                  <div className="muted-sm">等待报价加载完成后生成实时会诊。</div>
+                ) : null}
+              </div>
+            ) : sideTab === 'smc' ? (
               <div className="pro-smc-panel">
                 <div className="pro-smc-head">
                   <strong>{activeQuote?.name || activePane.target.name}</strong>

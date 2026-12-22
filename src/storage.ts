@@ -1,4 +1,4 @@
-import type { NewsItem, SmcPrefs, UserState, WatchItem } from './types';
+import type { MasterStylePref, NewsItem, SmcPrefs, UserState, WatchItem } from './types';
 import { computeStreak, todayDateKey } from './format';
 
 const KEY = 'wealth_compass_state_v1';
@@ -42,7 +42,10 @@ const DEFAULT_STATE: UserState = {
   proDrawings: {},
   proCostLines: {},
   proSmcConfig: DEFAULT_SMC_PREFS,
+  masterStylePref: 'balanced',
 };
+
+const VALID_MASTER_STYLES = new Set<MasterStylePref>(['balanced', 'value', 'growth', 'momentum']);
 
 export function loadUserState(): UserState {
   try {
@@ -70,6 +73,7 @@ export function loadUserState(): UserState {
       proDrawings: p.proDrawings && typeof p.proDrawings === 'object' ? p.proDrawings : {},
       proCostLines: p.proCostLines && typeof p.proCostLines === 'object' ? p.proCostLines : {},
       proSmcConfig: p.proSmcConfig && typeof p.proSmcConfig === 'object' ? { ...DEFAULT_SMC_PREFS, ...p.proSmcConfig } : DEFAULT_SMC_PREFS,
+      masterStylePref: p.masterStylePref && VALID_MASTER_STYLES.has(p.masterStylePref) ? p.masterStylePref : 'balanced',
     };
   } catch {
     return DEFAULT_STATE;

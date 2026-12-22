@@ -1,4 +1,4 @@
-import type { StockFinancial, WatchItem } from '../types';
+import type { StockCashflowRow, StockDividendRow, StockFinancial, WatchItem } from '../types';
 
 export interface SearchCandidate extends WatchItem {
   typeLabel: string;
@@ -706,7 +706,8 @@ export async function fetchIntradayTrends(secid: string): Promise<IntradayResult
 
 export async function fetchStockFinancials(code: string, exch: 'SH' | 'SZ'): Promise<StockFinancial[]> {
   const filter = encodeURIComponent(`(SECUCODE="${code}.${exch}")`);
-  const cols = 'SECUCODE,REPORT_DATE,TOTALOPERATEREVE,TOTALOPERATEREVETZ,PARENTNETPROFIT,PARENTNETPROFITTZ,ROEJQ,XSMLL,XSJLL,ZCFZL,EPSJB,BPS';
+  const cols =
+    'SECUCODE,REPORT_DATE,TOTALOPERATEREVE,TOTALOPERATEREVETZ,PARENTNETPROFIT,PARENTNETPROFITTZ,KCFJCXSYJLR,KCFJCXSYJLRTZ,ROEJQ,ROIC,ZZCJLL,XSMLL,XSJLL,ZCFZL,LD,SD,YSZKZZTS,CHZZTS,ZZCZZTS,MGJYXJJE,JYXJLYYSR,NCO_NETPROFIT,NETCASH_OPERATE_PK,TOTAL_ASSETS_PK,TOTAL_EQUITY_PK,EPSJB,BPS';
   const url = `https://datacenter.eastmoney.com/securities/api/data/v1/get?reportName=RPT_F10_FINANCE_MAINFINADATA&columns=${cols}&filter=${filter}&pageSize=8&sortColumns=REPORT_DATE&sortTypes=-1`;
   interface FinResp {
     result?: { data?: Record<string, unknown>[] };
@@ -721,10 +722,25 @@ export async function fetchStockFinancials(code: string, exch: 'SH' | 'SZ'): Pro
     const revYoy = safeNum(row.TOTALOPERATEREVETZ);
     const np = safeNum(row.PARENTNETPROFIT);
     const npYoy = safeNum(row.PARENTNETPROFITTZ);
+    const deductNp = safeNum(row.KCFJCXSYJLR);
+    const deductYoy = safeNum(row.KCFJCXSYJLRTZ);
     const roe = safeNum(row.ROEJQ);
+    const roic = safeNum(row.ROIC);
+    const roa = safeNum(row.ZZCJLL);
     const gm = safeNum(row.XSMLL);
     const nm = safeNum(row.XSJLL);
     const debt = safeNum(row.ZCFZL);
+    const ld = safeNum(row.LD);
+    const sd = safeNum(row.SD);
+    const arDays = safeNum(row.YSZKZZTS);
+    const invDays = safeNum(row.CHZZTS);
+    const assetTurnDays = safeNum(row.ZZCZZTS);
+    const ocfPs = safeNum(row.MGJYXJJE);
+    const ocfToRev = safeNum(row.JYXJLYYSR);
+    const ocfToProfit = safeNum(row.NCO_NETPROFIT);
+    const ocfPk = safeNum(row.NETCASH_OPERATE_PK);
+    const totalAssets = safeNum(row.TOTAL_ASSETS_PK);
+    const totalEquity = safeNum(row.TOTAL_EQUITY_PK);
     const eps = safeNum(row.EPSJB);
     const bps = safeNum(row.BPS);
     out.push({
@@ -740,9 +756,92 @@ export async function fetchStockFinancials(code: string, exch: 'SH' | 'SZ'): Pro
       debt_ratio: debt !== null ? Math.round((debt / 100) * 10000) / 10000 : null,
       eps: eps !== null ? Math.round(eps * 100) / 100 : null,
       bps: bps !== null ? Math.round(bps * 100) / 100 : null,
+      deduct_profit_yi: deductNp !== null ? Math.round((deductNp / 1e8) * 100) / 100 : null,
+      deduct_profit_yoy: deductYoy !== null ? Math.round((deductYoy / 100) * 10000) / 10000 : null,
+      roic: roic !== null ? Math.round((roic / 100) * 10000) / 10000 : null,
+      roa: roa !== null ? Math.round((roa / 100) * 10000) / 10000 : null,
+      current_ratio: ld !== null ? Math.round(ld * 100) / 100 : null,
+      quick_ratio: sd !== null ? Math.round(sd * 100) / 100 : null,
+      ar_days: arDays !== null ? Math.round(arDays * 10) / 10 : null,
+      inv_days: invDays !== null ? Math.round(invDays * 10) / 10 : null,
+      asset_turn_days: assetTurnDays !== null ? Math.round(assetTurnDays * 10) / 10 : null,
+      ocf_per_share: ocfPs !== null ? Math.round(ocfPs * 100) / 100 : null,
+      // EastMoney JYXJLYYSR and NCO_NETPROFIT are already decimal ratios — do NOT divide by 100!
+      ocf_to_rev: ocfToRev !== null ? Math.round(ocfToRev * 10000) / 10000 : null,
+      ocf_to_profit: ocfToProfit !== null ? Math.round(ocfToProfit * 100) / 100 : null,
+      ocf_yi: ocfPk !== null ? Math.round((ocfPk / 1e8) * 100) / 100 : null,
+      total_assets_yi: totalAssets !== null ? Math.round((totalAssets / 1e8) * 100) / 100 : null,
+      total_equity_yi: totalEquity !== null ? Math.round((totalEquity / 1e8) * 100) / 100 : null,
     });
   }
   return out;
+}
+
+export async function fetchStockCashflow(code: string, exch: 'SH' | 'SZ'): Promise<StockCashflowRow[]> {
+  try {
+    const filter = encodeURIComponent(`(SECUCODE="${code}.${exch}")`);
+    const cols = 'REPORT_DATE,NETCASH_OPERATE,CONSTRUCT_LONG_ASSET,NETCASH_INVEST,NETCASH_FINANCE';
+    const url = `https://datacenter.eastmoney.com/securities/api/data/v1/get?reportName=RPT_DMSK_FN_CASHFLOW&columns=${cols}&filter=${filter}&pageSize=6&sortColumns=REPORT_DATE&sortTypes=-1`;
+    interface CfResp {
+      result?: { data?: Record<string, unknown>[] };
+    }
+    const resp = await fetchJsonWithFallback<CfResp>(url, 'callback');
+    const rows = resp.result?.data || [];
+    const out: StockCashflowRow[] = [];
+    for (const row of rows.slice(0, 6)) {
+      const rd = String(row.REPORT_DATE || '').slice(0, 10);
+      if (!rd) continue;
+      const ocf = safeNum(row.NETCASH_OPERATE);
+      const capexRaw = safeNum(row.CONSTRUCT_LONG_ASSET);
+      const inv = safeNum(row.NETCASH_INVEST);
+      const fin = safeNum(row.NETCASH_FINANCE);
+      const ocfYi = ocf !== null ? Math.round((ocf / 1e8) * 100) / 100 : null;
+      const capexYi = capexRaw !== null ? Math.round((Math.abs(capexRaw) / 1e8) * 100) / 100 : null;
+      const fcfYi = ocfYi !== null ? Math.round((ocfYi - (capexYi ?? 0)) * 100) / 100 : null;
+      out.push({
+        report_date: rd,
+        period: formatReportLabel(rd),
+        ocf_yi: ocfYi,
+        capex_yi: capexYi,
+        fcf_yi: fcfYi,
+        invest_cf_yi: inv !== null ? Math.round((inv / 1e8) * 100) / 100 : null,
+        finance_cf_yi: fin !== null ? Math.round((fin / 1e8) * 100) / 100 : null,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchStockDividends(code: string, exch: 'SH' | 'SZ'): Promise<StockDividendRow[]> {
+  try {
+    const filter = encodeURIComponent(`(SECUCODE="${code}.${exch}")`);
+    const cols = 'REPORT_DATE,EX_DIVIDEND_DATE,PRETAX_BONUS_RMB,IMPL_PLAN_PROFILE,ASSIGN_PROGRESS';
+    const url = `https://datacenter.eastmoney.com/securities/api/data/v1/get?reportName=RPT_SHAREBONUS_DET&columns=${cols}&filter=${filter}&pageSize=8&sortColumns=REPORT_DATE&sortTypes=-1`;
+    interface DivResp {
+      result?: { data?: Record<string, unknown>[] };
+    }
+    const resp = await fetchJsonWithFallback<DivResp>(url, 'callback');
+    const rows = resp.result?.data || [];
+    const out: StockDividendRow[] = [];
+    for (const row of rows) {
+      const rd = String(row.REPORT_DATE || '').slice(0, 10);
+      const rmb10 = safeNum(row.PRETAX_BONUS_RMB);
+      if (!rd || rmb10 === null || rmb10 <= 0) continue;
+      const exRaw = row.EX_DIVIDEND_DATE ? String(row.EX_DIVIDEND_DATE).slice(0, 10) : '';
+      out.push({
+        report_date: rd,
+        ex_date: /^\d{4}-\d{2}-\d{2}$/.test(exRaw) ? exRaw : null,
+        pretax_rmb_per_10: Math.round(rmb10 * 100) / 100,
+        plan: String(row.IMPL_PLAN_PROFILE || `10派${rmb10.toFixed(2)}元`),
+        progress: String(row.ASSIGN_PROGRESS || ''),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 export function fetchEtfNavEstimate(code: string): Promise<EtfNavInfo | null> {
