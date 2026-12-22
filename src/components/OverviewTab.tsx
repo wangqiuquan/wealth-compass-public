@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import type { GlobalAsset, GlobalSnapshot, NewsItem, NewsSnapshot, Tone } from '../types';
+import React, { useEffect, useRef, useState } from 'react';
+import type { GlobalAsset, GlobalSnapshot, NewsItem, NewsSnapshot, Tone, WatchItem } from '../types';
 import {
   buildDailyBrief,
   chgClass,
@@ -12,6 +12,7 @@ import {
   todayDateKey,
   toneColor,
 } from '../format';
+import { searchAShareAndEtf, type SearchCandidate } from '../services/eastmoney';
 import type { TabKey } from '../App';
 
 interface Props {
@@ -19,7 +20,140 @@ interface Props {
   newsSnap: NewsSnapshot;
   onOpenNews: (item: NewsItem) => void;
   onJump: (tab: TabKey) => void;
+  onOpenChart?: (item: WatchItem) => void;
+  onOpenProChart?: (item: WatchItem) => void;
   onToast: (msg: string) => void;
+}
+
+/** Plan D + A fusion: Howard Marks dynamic SVG Market Cycle Pendulum */
+function MarketPendulumSvg({
+  value,
+  regime,
+  tone,
+}: {
+  value: number;
+  regime: string;
+  tone: Tone;
+}) {
+  const clamped = Math.max(0, Math.min(100, value));
+  // Pivot centered at top (160, 26), arc radius 116; 0 -> left (-60°), 50 -> down (0°), 100 -> right (+60°)
+  const cx = 160;
+  const cy = 26;
+  const r = 104;
+  const angleDeg = (clamped - 50) * 1.18;
+  const rad = ((90 - angleDeg) * Math.PI) / 180;
+  const bobX = cx + r * Math.cos(rad);
+  const bobY = cy + r * Math.sin(rad);
+  const accent = toneColor(tone);
+
+  const arcPt = (pct: number, radius = r) => {
+    const a = ((90 - (pct - 50) * 1.18) * Math.PI) / 180;
+    return [cx + radius * Math.cos(a), cy + radius * Math.sin(a)] as const;
+  };
+
+  const makeSeg = (p0: number, p1: number, color: string) => {
+    const [x0, y0] = arcPt(p0);
+    const [x1, y1] = arcPt(p1);
+    return (
+      <path
+        key={`${p0}-${p1}`}
+        d={`M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 0 ${x1.toFixed(1)} ${y1.toFixed(1)}`}
+        fill="none"
+        stroke={color}
+        strokeWidth="4"
+      />
+    );
+  };
+
+  return (
+    <div className="pendulum-wrap">
+      <svg viewBox="0 0 320 156" className="pendulum-svg" role="img" aria-label={`市场周期摆锤 ${clamped.toFixed(1)}° ${regime}`}>
+        {/* Subtle outer compass ring */}
+        <path
+          d={`M ${arcPt(0, r + 12)[0].toFixed(1)} ${arcPt(0, r + 12)[1].toFixed(1)} A ${r + 12} ${r + 12} 0 0 0 ${arcPt(100, r + 12)[0].toFixed(1)} ${arcPt(100, r + 12)[1].toFixed(1)}`}
+          fill="none"
+          stroke="#DDD6C9"
+          strokeWidth="1"
+          strokeDasharray="2 3"
+        />
+        {/* 5 low-saturation editorial segments */}
+        {makeSeg(0, 20, '#1D4E68')}
+        {makeSeg(20, 40, '#1B6B4F')}
+        {makeSeg(40, 60, '#B8B0A2')}
+        {makeSeg(60, 80, '#9A5B13')}
+        {makeSeg(80, 100, '#8C2D19')}
+
+        {/* Equilibrium vertical axis */}
+        <line x1={cx} y1={cy} x2={cx} y2={cy + r + 10} stroke="#CFC7B8" strokeWidth="1" strokeDasharray="3 3" />
+
+        {/* Pendulum ticks */}
+        {[0, 25, 50, 75, 100].map((t) => {
+          const [tx0, ty0] = arcPt(t, r - 6);
+          const [tx1, ty1] = arcPt(t, r + 7);
+          return <line key={t} x1={tx0} y1={ty0} x2={tx1} y2={ty1} stroke="#767168" strokeWidth={t === 50 ? 1.5 : 1} />;
+        })}
+
+        {/* Pendulum rod */}
+        <line x1={cx} y1={cy} x2={bobX.toFixed(1)} y2={bobY.toFixed(1)} stroke="#141413" strokeWidth="1.6" />
+        {/* Top pivot */}
+        <circle cx={cx} cy={cy} r="4.5" fill="#141413" />
+        <circle cx={cx} cy={cy} r="1.8" fill="#FAF8F4" />
+        {/* Moving bob */}
+        <circle cx={bobX.toFixed(1)} cy={bobY.toFixed(1)} r="9.5" fill="#FAF8F4" stroke={accent} strokeWidth="2.4" />
+        <circle cx={bobX.toFixed(1)} cy={bobY.toFixed(1)} r="3.6" fill={accent} />
+
+        {/* Edge labels */}
+        <text x={arcPt(0, r + 18)[0]} y={arcPt(0, r + 18)[1] + 4} textAnchor="end" fontSize="10" fill="#1D4E68" fontFamily="ui-monospace, monospace">
+          极寒 0°
+        </text>
+        <text x={cx} y={cy + r + 24} textAnchor="middle" fontSize="10" fill="#767168" fontFamily="ui-monospace, monospace">
+          均衡中枢 50°
+        </text>
+        <text x={arcPt(100, r + 18)[0]} y={arcPt(100, r + 18)[1] + 4} textAnchor="start" fontSize="10" fill="#8C2D19" fontFamily="ui-monospace, monospace">
+          100° 过热
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+/** Mini ERP Equity-vs-Bond trend SVG */
+function HeroErpMini({ erp }: { erp: GlobalSnapshot['erp'] }) {
+  const pts = (erp.series || []).slice(-90);
+  if (pts.length < 2) return null;
+  const vals = pts.map((p) => p.erp * 100);
+  const meanV = (erp.mean ?? 0) * 100;
+  const minV = Math.min(...vals, meanV) - 0.3;
+  const maxV = Math.max(...vals, meanV) + 0.3;
+  const span = Math.max(0.5, maxV - minV);
+  const W = 320;
+  const H = 64;
+  const padX = 4;
+  const padY = 8;
+  const xOf = (i: number) => padX + (i / (pts.length - 1)) * (W - padX * 2);
+  const yOf = (v: number) => padY + ((maxV - v) / span) * (H - padY * 2);
+  const d = vals.map((v, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i).toFixed(1)} ${yOf(v).toFixed(1)}`).join(' ');
+  const lastX = xOf(pts.length - 1);
+  const lastY = yOf(vals[vals.length - 1]);
+  const meanY = yOf(meanV);
+  const area = `${d} L ${lastX.toFixed(1)} ${H - padY} L ${xOf(0).toFixed(1)} ${H - padY} Z`;
+
+  return (
+    <div className="hero-erp-mini">
+      <div className="hero-cockpit-subhead">
+        <span>沪深300 股债性价比 ERP</span>
+        <span className="mono">
+          <strong className="accent-ink">{(erp.current * 100).toFixed(2)}%</strong> · {Math.round(erp.percentile * 100)}% 分位
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="hero-erp-svg" aria-hidden="true">
+        <path d={area} fill="rgba(20, 20, 19, 0.05)" />
+        <line x1={padX} y1={meanY.toFixed(1)} x2={W - padX} y2={meanY.toFixed(1)} stroke="#B8B0A2" strokeDasharray="3 3" strokeWidth="1" />
+        <path d={d} fill="none" stroke="#141413" strokeWidth="1.5" strokeLinejoin="round" />
+        <circle cx={lastX.toFixed(1)} cy={lastY.toFixed(1)} r="3.4" fill="#8C2D19" stroke="#FAF8F4" strokeWidth="1.4" />
+      </svg>
+    </div>
+  );
 }
 
 /** Swiss-watch architectural horizontal thermometer ledger (zero rainbow arcs) */
@@ -125,11 +259,71 @@ function AssetCell({ a }: { a: GlobalAsset }) {
   );
 }
 
-export function OverviewTab({ globalSnap, newsSnap, onOpenNews, onJump, onToast }: Props) {
+export function OverviewTab({
+  globalSnap,
+  newsSnap,
+  onOpenNews,
+  onJump,
+  onOpenChart,
+  onOpenProChart,
+  onToast,
+}: Props) {
   const [copied, setCopied] = useState(false);
+  const [quickQ, setQuickQ] = useState('');
+  const [quickHits, setQuickHits] = useState<SearchCandidate[]>([]);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const quickBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (quickBoxRef.current && !quickBoxRef.current.contains(e.target as Node)) {
+        setQuickOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+
+  useEffect(() => {
+    const q = quickQ.trim();
+    if (!q) {
+      setQuickHits([]);
+      return;
+    }
+    let alive = true;
+    const t = window.setTimeout(() => {
+      searchAShareAndEtf(q)
+        .then((res) => {
+          if (!alive) return;
+          setQuickHits(res.slice(0, 6));
+          setQuickOpen(true);
+        })
+        .catch(() => {
+          if (alive) setQuickHits([]);
+        });
+    }, 220);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [quickQ]);
+
+  const jumpToSymbol = (item: WatchItem) => {
+    setQuickQ('');
+    setQuickHits([]);
+    setQuickOpen(false);
+    if (onOpenChart) onOpenChart(item);
+    else onJump('chart');
+  };
 
   const th = globalSnap.thermometer;
   const us = globalSnap.us_sentiment;
+  const br = globalSnap.breadth;
+  const totalBreadth = Math.max(1, br.up_count + br.flat_count + br.down_count);
+  const upW = (br.up_count / totalBreadth) * 100;
+  const flatW = (br.flat_count / totalBreadth) * 100;
+  const downW = Math.max(0, 100 - upW - flatW);
+
   const pickIds = newsSnap.stats.today_picks || [];
   const itemMap = new Map(newsSnap.items.map((x) => [x.id, x]));
   const topicMap = new Map(newsSnap.topics.map((t) => [t.id, t]));
@@ -143,6 +337,17 @@ export function OverviewTab({ globalSnap, newsSnap, onOpenNews, onJump, onToast 
       : th.temperature < 60
       ? '处于不贵不便宜的常态中枢，维持既定定投纪律与合理现金垫即可。'
       : '情绪与估值偏热，留意回撤风险，避免盲目追高热门板块。';
+
+  const heroToneLine =
+    th.temperature < 25
+      ? '情绪极寒 · 赔率偏向长期买方'
+      : th.temperature < 40
+      ? '偏冷打折区 · 宜按纪律分批攒筹码'
+      : th.temperature < 60
+      ? '估值中枢 · 维持定投与现金缓冲'
+      : th.temperature < 75
+      ? '情绪偏热 · 忌追高并留意再平衡'
+      : '明显过热 · 严控回撤留足安全垫';
 
   const handleCopyBrief = async () => {
     const text = buildDailyBrief(globalSnap, newsSnap);
@@ -165,39 +370,94 @@ export function OverviewTab({ globalSnap, newsSnap, onOpenNews, onJump, onToast 
 
   return (
     <div className="editorial-flow">
-      {/* Split Broadsheet Hero — pure warm paper left + un-scrimmed framed cover right */}
+      {/* Plan A + D Fusion: Live Data Broadsheet Hero + Dynamic Market Cycle Pendulum Cockpit */}
       <section className="broadsheet-hero">
         <div className="broadsheet-hero-text">
           <div className="eyebrow accent-ink">
-            第 {globalSnap.meta.latest_date.replace(/-/g, '')} 期 · 每日市场简报
+            第 {globalSnap.meta.latest_date.replace(/-/g, '')} 期 · {heroToneLine}
           </div>
           <h1 className="hero-headline">
-            每天五分钟，<br />看懂全球冷暖与真实价值。
+            {th.temperature < 40 ? (
+              <>冷清处留安全边际，<br />长文里见真实价值。</>
+            ) : th.temperature < 60 ? (
+              <>每天五分钟，<br />看懂全球冷暖与真实价值。</>
+            ) : (
+              <>喧嚣处守住纪律，<br />周期里分辨贵与便宜。</>
+            )}
           </h1>
           <p className="hero-deck">
-            聚合 A 股与美股温度计、15 项全球资产、50 家核心企业估值，以及 X、雪球、YouTube 与大师专栏中文精选——剔除噪音，只留常识。
+            {aPlain}
           </p>
 
-          <div className="hero-telemetry">
-            <button type="button" className="hero-stat" onClick={() => onJump('markets')}>
-              <span className="hero-stat-label">A股温度</span>
-              <strong className="mono">{th.temperature.toFixed(1)}°</strong>
-              <span className="hero-stat-sub">{th.regime}</span>
-            </button>
-            <button type="button" className="hero-stat" onClick={() => onJump('markets')}>
-              <span className="hero-stat-label">美股情绪</span>
-              <strong className="mono">{us.score.toFixed(0)}</strong>
-              <span className="hero-stat-sub">{us.regime}</span>
-            </button>
-            <button type="button" className="hero-stat" onClick={() => onJump('markets')}>
-              <span className="hero-stat-label">股债收益差 ERP</span>
-              <strong className="mono">{(globalSnap.erp.current * 100).toFixed(2)}%</strong>
-              <span className="hero-stat-sub">{Math.round(globalSnap.erp.percentile * 100)}% 分位</span>
-            </button>
+          {/* Direct stock / ETF quick search right from the front page */}
+          <div className="hero-quick-search" ref={quickBoxRef}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (quickHits[0]) jumpToSymbol(quickHits[0]);
+              }}
+            >
+              <input
+                type="search"
+                className="input hero-search-input"
+                placeholder="直达看盘：搜 A 股 / ETF（如 600519、茅台、510300）…"
+                value={quickQ}
+                onFocus={() => { if (quickHits.length) setQuickOpen(true); }}
+                onChange={(e) => setQuickQ(e.target.value)}
+              />
+              <button type="submit" className="btn-ink hero-search-btn">看盘 →</button>
+            </form>
+            {quickOpen && quickHits.length > 0 && (
+              <div className="search-dropdown">
+                {quickHits.map((h) => (
+                  <button
+                    key={h.secid}
+                    type="button"
+                    className="search-option"
+                    onClick={() => jumpToSymbol({ code: h.code, name: h.name, secid: h.secid, exch: h.exch, isEtf: h.isEtf })}
+                  >
+                    <span className="search-opt-name">
+                      <strong>{h.name}</strong>
+                      <span className="mono muted-sm">{h.code}</span>
+                    </span>
+                    <span className={`search-type ${h.isEtf ? 'is-etf' : ''}`}>{h.typeLabel}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="hero-quick-chips">
+              <button
+                type="button"
+                className="hero-chip-link"
+                onClick={() => jumpToSymbol({ code: '600519', name: '贵州茅台', secid: '1.600519', exch: 'SH', isEtf: false })}
+              >
+                贵州茅台
+              </button>
+              <button
+                type="button"
+                className="hero-chip-link"
+                onClick={() => jumpToSymbol({ code: '510300', name: '沪深300ETF', secid: '1.510300', exch: 'SH', isEtf: true })}
+              >
+                沪深300ETF
+              </button>
+              <button
+                type="button"
+                className="hero-chip-link"
+                onClick={() => {
+                  if (onOpenProChart) onOpenProChart({ code: '600519', name: '贵州茅台', secid: '1.600519', exch: 'SH', isEtf: false });
+                  else onJump('pro');
+                }}
+              >
+                盲测回放练习
+              </button>
+              <button type="button" className="hero-chip-link" onClick={() => onJump('news')}>
+                12 篇大师文库
+              </button>
+            </div>
           </div>
 
           <div className="hero-actions">
-            <button type="button" className="btn-ink" onClick={handleCopyBrief}>
+            <button type="button" className="btn-soft" onClick={handleCopyBrief}>
               {copied ? '已复制今日简报' : '复制今日简报'}
             </button>
             <button type="button" className="link-arrow" onClick={() => onJump('news')}>
@@ -206,14 +466,49 @@ export function OverviewTab({ globalSnap, newsSnap, onOpenNews, onJump, onToast 
           </div>
         </div>
 
-        <figure className="broadsheet-hero-media">
-          <div className="photo-frame">
-            <img src="./images/hero-cover.png" alt="晨光下的现代金融建筑倒影" />
+        {/* Right: Zero-photo Live Market Pendulum & Breadth Cockpit */}
+        <div className="hero-cockpit" onClick={() => onJump('markets')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onJump('markets'); }}>
+          <div className="hero-cockpit-head">
+            <div>
+              <span className="eyebrow">MARKET PENDULUM · {globalSnap.meta.ashare_trade_date}</span>
+              <div className="hero-cockpit-title-row">
+                <strong className="mono hero-cockpit-temp" style={{ color: toneColor(th.tone) }}>
+                  {th.temperature.toFixed(1)}°
+                </strong>
+                <span className="hero-cockpit-regime" style={{ color: toneColor(th.tone), borderColor: toneColor(th.tone) }}>
+                  A股 {th.regime}
+                </span>
+              </div>
+            </div>
+            <div className="hero-cockpit-us mono">
+              <span>美股 CNN</span>
+              <strong style={{ color: toneColor(us.tone) }}>{us.score.toFixed(0)} · {us.regime}</strong>
+            </div>
           </div>
-          <figcaption className="photo-caption">
-            明镜编辑部 · 每日北京时间 08:00 / 17:30 / 21:00 自动更新
-          </figcaption>
-        </figure>
+
+          <MarketPendulumSvg value={th.temperature} regime={th.regime} tone={th.tone} />
+
+          <HeroErpMini erp={globalSnap.erp} />
+
+          <div className="hero-breadth-box">
+            <div className="hero-cockpit-subhead">
+              <span>今日市场宽度（涨 / 跌）</span>
+              <span className="mono">
+                <strong className="up">{br.up_count}</strong> / <strong className="down">{br.down_count}</strong>
+              </span>
+            </div>
+            <div className="hero-breadth-bar" aria-hidden="true">
+              <span className="hb-up" style={{ width: `${upW}%` }} />
+              <span className="hb-flat" style={{ width: `${flatW}%` }} />
+              <span className="hb-down" style={{ width: `${downW}%` }} />
+            </div>
+            <div className="hero-breadth-meta mono">
+              <span>两市成交 {fmtYi(br.turnover_yi, 0)}</span>
+              <span>破净 {br.broken_net_count} 家</span>
+              <span className="accent-ink">详情 →</span>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Dual Global Thermometer Ledger */}

@@ -570,11 +570,42 @@ export function GlobalMarketsTab({ globalSnap, onJump }: Props) {
             </div>
           </div>
         </div>
-        <figure className="split-cover-media">
-          <div className="photo-frame">
-            <img src="./images/markets-cover.png" alt="全球金融市场行情与宏观坐标" />
+        <div className="editorial-panel-art">
+          <div className="panel-art-head mono">
+            <span>中美利率与股债双锚</span>
+            <span>{globalSnap.treasury?.date || globalSnap.meta.latest_date}</span>
           </div>
-        </figure>
+          <div className="anchor-bars-mini">
+            <div>
+              <span>中国 10Y 国债</span>
+              <div className="thin-progress-track">
+                <div className="thin-progress-fill" style={{ width: `${Math.min(100, ((globalSnap.treasury?.cn10y ?? 1.8) / 5.5) * 100)}%`, background: '#1B6B4F' }} />
+              </div>
+              <strong className="mono">{globalSnap.treasury?.cn10y ? `${globalSnap.treasury.cn10y.toFixed(2)}%` : '—'}</strong>
+            </div>
+            <div>
+              <span>美国 10Y 国债</span>
+              <div className="thin-progress-track">
+                <div className="thin-progress-fill" style={{ width: `${Math.min(100, ((globalSnap.treasury?.us10y ?? 4.2) / 5.5) * 100)}%`, background: '#8C2D19' }} />
+              </div>
+              <strong className="mono">{globalSnap.treasury?.us10y ? `${globalSnap.treasury.us10y.toFixed(2)}%` : '—'}</strong>
+            </div>
+          </div>
+          <div className="panel-art-kpis mono">
+            <div>
+              <span>沪深300 ERP</span>
+              <strong>{(globalSnap.erp.current * 100).toFixed(2)}%</strong>
+            </div>
+            <div>
+              <span>两市成交</span>
+              <strong>{fmtYi(globalSnap.breadth.turnover_yi, 0)}</strong>
+            </div>
+            <div>
+              <span>两融余额</span>
+              <strong>{globalSnap.margin ? fmtYi(globalSnap.margin.balance_yi, 0) : '—'}</strong>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Section Jump Bar */}

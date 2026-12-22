@@ -395,11 +395,36 @@ export function ToolsAcademyTab({ globalSnap, doneSteps, onToggleStep, onJump }:
             <div><span>词典词条</span><strong>{GLOSSARY.length} 词</strong></div>
           </div>
         </div>
-        <figure className="split-cover-media">
-          <div className="photo-frame">
-            <img src="./images/academy-cover.png" alt="明镜理财工具与学习空间" />
+        <div className="editorial-panel-art">
+          <div className="panel-art-head mono">
+            <span>复利增长与七步通关</span>
+            <span>本金 vs 复利</span>
           </div>
-        </figure>
+          <svg viewBox="0 0 300 84" className="academy-mini-svg" aria-hidden="true">
+            <line x1="8" y1="74" x2="292" y2="74" stroke="#E4DFD5" strokeWidth="1" />
+            <path d="M 8 70 Q 150 58 292 42" fill="none" stroke="#9A9389" strokeWidth="1.3" strokeDasharray="4 4" />
+            <path d="M 8 70 Q 140 62 210 38 T 292 10" fill="none" stroke="#8C2D19" strokeWidth="2" />
+            <circle cx="292" cy="10" r="3.4" fill="#8C2D19" />
+            <text x="286" y="25" textAnchor="end" fontSize="9.5" fill="#8C2D19" fontFamily="ui-monospace, monospace">时间 + 纪律</text>
+            <text x="286" y="55" textAnchor="end" fontSize="9.5" fill="#767168" fontFamily="ui-monospace, monospace">线性本金</text>
+          </svg>
+          <div className="step-dots-row" role="group" aria-label="新手七步进度">
+            {ROADMAP_STEPS.map((st, idx) => {
+              const ok = doneSteps.has(st.id);
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  className={`step-dot-node mono ${ok ? 'is-done' : ''}`}
+                  title={st.title}
+                  onClick={() => setSection('roadmap')}
+                >
+                  {idx + 1}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </section>
 
       {/* Underlined Section Sub-tabs */}

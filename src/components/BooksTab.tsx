@@ -73,11 +73,37 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
             </div>
           </div>
         </div>
-        <figure className="split-cover-media">
-          <div className="photo-frame">
-            <img src="./images/books-cover.png" alt="静谧书房与经典理财书籍" />
+        <div className="editorial-panel-art">
+          <div className="panel-art-head mono">
+            <span>四阶书脊阅读图谱</span>
+            <span>点击阶数快速筛选</span>
           </div>
-        </figure>
+          <div className="spine-chart">
+            {BOOK_STAGES.map((st) => {
+              const list = BOOKS.filter((b) => b.stage === st.id);
+              const doneCnt = list.filter((b) => bookStatus[b.id] === 'done').length;
+              const pct = list.length ? Math.round((doneCnt / list.length) * 100) : 0;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  className={`spine-row ${stage === st.id ? 'active' : ''}`}
+                  onClick={() => setStage(stage === st.id ? 'all' : st.id)}
+                >
+                  <span className="spine-roman mono" style={{ color: STAGE_META[st.id].spine }}>{STAGE_META[st.id].roman}</span>
+                  <span className="spine-label">{st.label}</span>
+                  <span className="thin-progress-track">
+                    <span className="thin-progress-fill" style={{ width: `${Math.max(4, pct)}%`, background: STAGE_META[st.id].spine }} />
+                  </span>
+                  <span className="mono spine-cnt">{doneCnt}/{list.length}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="panel-art-foot muted-sm">
+            下一本推荐：{BOOKS.find((b) => (bookStatus[b.id] || 'none') !== 'done')?.title || '已全部读完，恭喜通关'}
+          </div>
+        </div>
       </section>
 
       {/* Filter Ledger */}

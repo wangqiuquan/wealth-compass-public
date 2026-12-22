@@ -387,6 +387,8 @@ export default function App() {
                 newsSnap={newsSnap}
                 onOpenNews={openNews}
                 onJump={switchTab}
+                onOpenChart={openInChart}
+                onOpenProChart={openInProChart}
                 onToast={showToast}
               />
             )}

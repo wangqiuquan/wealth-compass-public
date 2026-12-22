@@ -2934,7 +2934,7 @@ code {
 
   .broadsheet-hero-media,
   .split-cover-media {
-    order: -1;
+    order: 0;
   }
 
   .hero-telemetry {
@@ -6739,5 +6739,357 @@ code {
     grid-column: 1 / -1;
     border-right: 0;
     border-bottom: 0;
+  }
+}
+
+
+/* ---------- Live Data Hero Cockpit & Dynamic Cycle Pendulum (Plan A + D) ---------- */
+
+.hero-quick-search {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 520px;
+}
+
+.hero-quick-search form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.hero-search-input {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+}
+
+.hero-search-btn {
+  white-space: nowrap;
+  padding: 0 16px;
+}
+
+.hero-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.hero-chip-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  border-bottom: 1px solid transparent;
+}
+
+.hero-chip-link:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.hero-cockpit {
+  background: var(--bg);
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--rule-strong);
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.hero-cockpit:hover {
+  background: var(--surface-tint);
+  border-top-color: var(--accent);
+}
+
+.hero-cockpit-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hero-cockpit-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.hero-cockpit-temp {
+  font-size: 36px;
+  line-height: 1;
+  font-weight: 700;
+}
+
+.hero-cockpit-regime {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border: 1px solid;
+  white-space: nowrap;
+}
+
+.hero-cockpit-us {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.hero-cockpit-us strong {
+  font-size: 12.5px;
+}
+
+.pendulum-wrap {
+  padding: 4px 0 0;
+  border-top: 1px solid var(--rule);
+}
+
+.pendulum-svg {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+
+.hero-erp-mini {
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hero-cockpit-subhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.hero-cockpit-subhead strong {
+  color: var(--ink);
+}
+
+.hero-erp-svg {
+  width: 100%;
+  height: 58px;
+  display: block;
+}
+
+.hero-breadth-box {
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hero-breadth-bar {
+  display: flex;
+  height: 6px;
+  width: 100%;
+  background: var(--rule);
+  overflow: hidden;
+}
+
+.hb-up {
+  background: #B83227;
+}
+
+.hb-flat {
+  background: #C9C2B6;
+}
+
+.hb-down {
+  background: #1B6B4F;
+}
+
+.hero-breadth-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+
+/* Subpage right-side zero-photo editorial data panels */
+.editorial-panel-art {
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--rule-strong);
+  padding: 16px 18px 14px;
+  background: var(--surface-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel-art-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 6px;
+}
+
+.anchor-bars-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.anchor-bars-mini > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 54px;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.anchor-bars-mini strong {
+  text-align: right;
+  color: var(--ink);
+}
+
+.panel-art-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+}
+
+.panel-art-kpis > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.panel-art-kpis span {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.panel-art-kpis strong {
+  font-size: 14.5px;
+  color: var(--ink);
+}
+
+.spine-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.spine-row {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  display: grid;
+  grid-template-columns: 24px 86px minmax(0, 1fr) 36px;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.spine-row:hover,
+.spine-row.active {
+  background: var(--bg);
+}
+
+.spine-roman {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.spine-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spine-cnt {
+  text-align: right;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.panel-art-foot {
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+  font-size: 11.5px;
+}
+
+.academy-mini-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.step-dots-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+}
+
+.step-dot-node {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--rule-strong);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.step-dot-node.is-done {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #FAF8F4;
+}
+
+@media (max-width: 768px) {
+  .hero-cockpit {
+    padding: 14px 14px 12px;
+  }
+  .hero-cockpit-us {
+    text-align: left;
+  }
+  .hero-quick-search form {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .panel-art-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
 }
