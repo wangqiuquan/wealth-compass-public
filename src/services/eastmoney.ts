@@ -82,6 +82,7 @@ export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 8
     const fullUrl = `${url}${sep}${callbackParam}=${cbName}`;
     const script = document.createElement('script');
     script.async = true;
+    script.referrerPolicy = 'no-referrer';
     script.src = fullUrl;
 
     let done = false;
@@ -124,7 +125,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { signal: ctrl.signal });
+    const resp = await fetch(url, { signal: ctrl.signal, referrerPolicy: 'no-referrer' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return (await resp.json()) as T;
   } finally {
@@ -332,7 +333,7 @@ async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 7000);
   try {
-    const resp = await fetch(`https://qt.gtimg.cn/q=${sym}`, { signal: ctrl.signal });
+    const resp = await fetch(`https://qt.gtimg.cn/q=${sym}`, { signal: ctrl.signal, referrerPolicy: 'no-referrer' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const buf = await resp.arrayBuffer();
     let text = '';
@@ -1027,6 +1028,7 @@ export function fetchEtfNavEstimate(code: string): Promise<EtfNavInfo | null> {
   return new Promise((resolve) => {
     const script = document.createElement('script');
     script.async = true;
+    script.referrerPolicy = 'no-referrer';
     script.src = `https://fundgz.1234567.com.cn/js/${encodeURIComponent(code)}.js?rt=${Date.now()}`;
     let done = false;
     const prev = (window as unknown as Record<string, unknown>).jsonpgz;
@@ -1172,7 +1174,7 @@ export async function fetchStockReports(code: string): Promise<StockReportItem[]
     interface ReportResp {
       data?: Record<string, unknown>[];
     }
-    const resp = await fetchJsonWithTimeout<ReportResp>(url, 8000);
+    const resp = await fetchJsonWithFallback<ReportResp>(url, 'cb');
     const rows = Array.isArray(resp?.data) ? resp.data : [];
     const out: StockReportItem[] = [];
     for (const r of rows) {
@@ -1329,7 +1331,7 @@ export async function fetchStockNotices(code: string): Promise<StockNoticeItem[]
     interface NoticeResp {
       data?: { list?: Record<string, unknown>[] };
     }
-    const resp = await fetchJsonWithTimeout<NoticeResp>(url, 8000);
+    const resp = await fetchJsonWithFallback<NoticeResp>(url, 'cb');
     const rows = Array.isArray(resp?.data?.list) ? resp.data.list : [];
     const out: StockNoticeItem[] = [];
     for (const r of rows) {
@@ -1398,5 +1400,72 @@ export async function fetchStockNews(code: string): Promise<StockNewsItem[]> {
     return out;
   } catch {
     return [];
+  }
+}
+
+const GLOBAL_TC_MAP: Record<string, string> = {
+  sh000001: 'sh_comp',
+  sh000300: 'csi300',
+  sz399006: 'chinext',
+  hkHSI: 'hsi',
+  hkHSTECH: 'hstech',
+  usINX: 'sp500',
+  usIXIC: 'nasdaq',
+  usDJI: 'dow',
+};
+
+export interface LiveGlobalQuotePatch {
+  price: number;
+  change_1d: number;
+  date?: string;
+}
+
+/** Browser-direct Tencent multi-index live/closing quote refresh (CORS ACAO: *, GBK decoded). */
+export async function fetchLiveGlobalIndices(): Promise<Record<string, LiveGlobalQuotePatch>> {
+  const syms = Object.keys(GLOBAL_TC_MAP).join(',');
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const resp = await fetch(`https://qt.gtimg.cn/q=${syms}`, {
+      signal: ctrl.signal,
+      referrerPolicy: 'no-referrer',
+    });
+    if (!resp.ok) return {};
+    const buf = await resp.arrayBuffer();
+    let text = '';
+    try {
+      text = new TextDecoder('gbk').decode(buf);
+    } catch {
+      text = new TextDecoder('utf-8').decode(buf);
+    }
+    const out: Record<string, LiveGlobalQuotePatch> = {};
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^v_([^=]+)="([^"]+)"/);
+      if (!m) continue;
+      const assetId = GLOBAL_TC_MAP[m[1].trim()];
+      if (!assetId) continue;
+      const p = m[2].split('~');
+      if (p.length < 34) continue;
+      const px = safeNum(p[3]);
+      const chgPct = safeNum(p[32]);
+      if (px === null || px <= 0) continue;
+      const rawTs = (p[30] || '').trim();
+      let dt: string | undefined;
+      if (/^\d{8}/.test(rawTs)) {
+        dt = `${rawTs.slice(0, 4)}-${rawTs.slice(4, 6)}-${rawTs.slice(6, 8)}`;
+      } else if (/^\d{4}[/-]\d{2}[/-]\d{2}/.test(rawTs)) {
+        dt = rawTs.slice(0, 10).replace(/\//g, '-');
+      }
+      out[assetId] = {
+        price: Math.round(px * 100) / 100,
+        change_1d: Math.round(((chgPct ?? 0) / 100) * 10000) / 10000,
+        date: dt,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  } finally {
+    window.clearTimeout(timer);
   }
 }

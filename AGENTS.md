@@ -45,7 +45,9 @@
 ## 4. 关键技术避坑清单（修改前必读）
 
 1. **腾讯早期前复权负价**：`web.ifzq.gtimg.cn` 对高分红老白马（如 `600519` 2001 年）返回负的前复权价（如 `-339.715`）。`fetchFullKline` **绝不可用 `close > 0` 过滤**，只校验 `Number.isFinite(close)`，算涨跌幅分母用 `Math.abs(prevClose) > 1e-6`。模拟盘买入时若当前价 `<= 0`，提示用户切不复权/后复权。
-2. **EastMoney `datacenter` 字段陷阱**：`RPT_F10_FINANCE_MAINFINADATA` 的 `columns` 只要包含任意一个不存在的列名（例如曾踩坑的 `ZZCZZL`），接口会整包返回 `result: null`。新增列必须先实测！且 `JYXJLYYSR`（收现比）与 `NCO_NETPROFIT`（净现比）原值已是小数比率，**不要再除以 100**。
+2. **EastMoney `datacenter` 与 WAF `Referer` 陷阱**：
+   - `RPT_F10_FINANCE_MAINFINADATA` 的 `columns` 只要包含任意一个不存在的列名（例如曾踩坑的 `ZZCZZL`），接口会整包返回 `result: null`。新增列必须先实测！且 `JYXJLYYSR`（收现比）与 `NCO_NETPROFIT`（净现比）原值已是小数比率，**不要再除以 100**。
+   - `reportapi.eastmoney.com` 与 `np-anotice-stock.eastmoney.com` 对非东财外站 `Referer` 返回 **`HTTP 567`**（脚本测试不发 `Referer` 会误以为正常，浏览器访问 GitHub Pages 自动带 `Referer` 就全挂！）。所有浏览器 `fetch` 与 JSONP `<script>` 必须设置 **`referrerPolicy: 'no-referrer'`**。
 3. **KLineChart v10.1.1 API 差异与回放零未来函数**：
    - 使用 `setDataLoader` + `setSymbol` + `setPeriod`（不是旧版 `applyNewData`）；`tooltip.title` / `tooltip.legend`（不是 `tooltip.text`）。
    - 回放步进用 `DataLoader.subscribeBar` callback 逐根追加避免闪屏与重置缩放；**每步只允许对可见切片 `fullBars.slice(0, replayIdx + 1)` 重算 `computeSmc`**，严禁泄漏未来 K 线或盲测日期（通过 `setFormatter({ formatDate })` 遮罩日期）。

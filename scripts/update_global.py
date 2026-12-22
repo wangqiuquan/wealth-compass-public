@@ -97,12 +97,18 @@ def fetch_tencent_global_map(client: httpx.Client) -> dict[str, dict[str, Any]]:
                 continue
             px = core._safe_float(parts[3])
             chg_pct = core._safe_float(parts[32])
+            raw_ts = parts[30].strip() if len(parts) > 30 else ""
+            dt_fmt = ""
+            if len(raw_ts) >= 8 and raw_ts[:8].isdigit():
+                dt_fmt = f"{raw_ts[:4]}-{raw_ts[4:6]}-{raw_ts[6:8]}"
+            elif len(raw_ts) >= 10 and raw_ts[4] in {"-", "/"} and raw_ts[7] in {"-", "/"}:
+                dt_fmt = raw_ts[:10].replace("/", "-")
             if px is not None and px > 0:
                 out[key] = {
                     "price": round(px, 2),
                     "change_1d": round((chg_pct or 0.0) / 100.0, 4),
                     "sparkline": [round(px, 2)],
-                    "date": "",
+                    "date": dt_fmt,
                 }
     except Exception:  # noqa: BLE001
         pass
@@ -126,11 +132,16 @@ def fetch_global_assets(client: httpx.Client) -> list[dict[str, Any]]:
             parsed = tc_map[spec["tc"]]
         if not parsed:
             continue
-        # Prefer fresher Tencent quote for China/HK/US intraday alignment if Yahoo sparkline exists
+        # Always prefer Tencent official closing/live quote for China/HK/US indices while keeping Yahoo 5d sparkline
         tc_sym = spec.get("tc") or ""
-        if tc_sym in tc_map and spec["group"] in {"cn_hk"} and not parsed.get("date"):
-            parsed["price"] = tc_map[tc_sym]["price"]
-            parsed["change_1d"] = tc_map[tc_sym]["change_1d"]
+        if tc_sym in tc_map and spec["group"] in {"cn_hk", "us"}:
+            tc_q = tc_map[tc_sym]
+            parsed["price"] = tc_q["price"]
+            parsed["change_1d"] = tc_q["change_1d"]
+            if tc_q.get("date"):
+                parsed["date"] = tc_q["date"]
+            if parsed.get("sparkline"):
+                parsed["sparkline"][-1] = tc_q["price"]
         out.append({
             "id": spec["id"],
             "name": spec["name"],

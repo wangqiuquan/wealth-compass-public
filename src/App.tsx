@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
-import { inferIsEtf, inferSecid } from './services/eastmoney';
+import { fetchLiveGlobalIndices, inferIsEtf, inferSecid } from './services/eastmoney';
 import { MASTERS_LIBRARY, libraryArticleToReaderData } from './data/mastersLibrary';
 import { OverviewTab } from './components/OverviewTab';
 import { ChartTerminalTab } from './components/ChartTerminalTab';
@@ -107,6 +107,28 @@ export default function App() {
         setGlobalSnap(g);
         setNewsSnap(n);
         setLoading(false);
+        // Overlay live/official closing quotes from Tencent so ticker tape & global grid stay exact
+        fetchLiveGlobalIndices().then((patches) => {
+          if (!alive || !Object.keys(patches).length) return;
+          setGlobalSnap((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              global_assets: prev.global_assets.map((a) => {
+                const patch = patches[a.id];
+                if (!patch) return a;
+                const spark = a.sparkline?.length ? [...a.sparkline.slice(0, -1), patch.price] : [patch.price];
+                return {
+                  ...a,
+                  price: patch.price,
+                  change_1d: patch.change_1d,
+                  date: patch.date || a.date,
+                  sparkline: spark,
+                };
+              }),
+            };
+          });
+        });
       })
       .catch((e: unknown) => {
         if (!alive) return;
