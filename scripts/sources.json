@@ -8,59 +8,56 @@
     { "id": "tech_ai", "label": "科技与AI", "color": "#be185d" }
   ],
   "youtube_channels": [
-    { "id": "yt_xiaolin", "name": "小Lin说", "channel_id": "UCv-GQVqVCRipu1gUiN8yKIQ", "lang": "zh", "topic_hint": "macro", "weight": 0.96, "desc": "全球财经故事与宏观大事件科普，风趣易懂" },
-    { "id": "yt_sv101", "name": "硅谷101", "channel_id": "UCd5AYYgeVHSO8eafpnkix6A", "lang": "zh", "topic_hint": "tech_ai", "weight": 0.95, "desc": "深度拆解全球科技、AI 与商业趋势" },
-    { "id": "yt_moneyxyz", "name": "MoneyXYZ", "channel_id": "UCh4QrR5V6reIojGpRqkTbYw", "lang": "zh", "topic_hint": "wealth", "weight": 0.88, "desc": "通俗讲解投资思维、指数与美股公司" },
-    { "id": "yt_nana", "name": "NaNa说美股", "channel_id": "UCFhJ8ZFg9W4kLwFTBBNIjOw", "lang": "zh", "topic_hint": "macro", "weight": 0.84, "desc": "每日美股盘面与财报速览" },
-    { "id": "yt_benfelix", "name": "Ben Felix", "channel_id": "UCDXTQ8nWmx_EhZ2v-kp7QxA", "lang": "en", "topic_hint": "index_dca", "weight": 0.97, "desc": "基于金融学术实证的指数投资与理财常识" },
-    { "id": "yt_plainbagel", "name": "The Plain Bagel", "channel_id": "UCFCEuCsyWP0YkP3CZ3Mr01Q", "lang": "en", "topic_hint": "beginner", "weight": 0.95, "desc": "CFA 主理，最适合新手防骗与打基础" },
-    { "id": "yt_pboyle", "name": "Patrick Boyle", "channel_id": "UCASM0cgfkJxQ1ICmRilfHLw", "lang": "en", "topic_hint": "macro", "weight": 0.93, "desc": "前对冲基金经理，幽默解读金融大事件" },
-    { "id": "yt_swedish", "name": "The Swedish Investor", "channel_id": "UCAeAB8ABXGoGMbXuYPmiu2A", "lang": "en", "topic_hint": "companies", "weight": 0.91, "desc": "用动画总结经典价值投资书籍与巴菲特理念" },
-    { "id": "yt_newmoney", "name": "New Money", "channel_id": "UCvSXMi2LebwJEM1s4bz5IBA", "lang": "en", "topic_hint": "companies", "weight": 0.89, "desc": "价值投资案例与全球商业巨头剖析" },
+    { "id": "yt_damodaran", "name": "Aswath Damodaran", "channel_id": "UCLvnJL8htRR1T9cbSccaoVw", "lang": "en", "topic_hint": "companies", "weight": 0.98, "desc": "纽约大学估值教授，系统讲授企业估值与财报分析" },
+    { "id": "yt_benfelix", "name": "Ben Felix", "channel_id": "UCDXTQ8nWmx_EhZ2v-kp7QxA", "lang": "en", "topic_hint": "index_dca", "weight": 0.98, "desc": "基于金融学术实证的指数投资与理财常识" },
+    { "id": "yt_plainbagel", "name": "The Plain Bagel", "channel_id": "UCFCEuCsyWP0YkP3CZ3Mr01Q", "lang": "en", "topic_hint": "beginner", "weight": 0.96, "desc": "CFA 主理，最适合新手防骗与打基础" },
+    { "id": "yt_pboyle", "name": "Patrick Boyle", "channel_id": "UCASM0cgfkJxQ1ICmRilfHLw", "lang": "en", "topic_hint": "macro", "weight": 0.94, "desc": "前对冲基金经理，幽默解读金融大事件与市场机制" },
+    { "id": "yt_econ_explained", "name": "Economics Explained", "channel_id": "UCZ4AMrDcNrfy3X6nsU8-rPg", "lang": "en", "topic_hint": "macro", "weight": 0.94, "desc": "深度解析各国宏观经济机制与货币财政周期" },
+    { "id": "yt_swedish", "name": "The Swedish Investor", "channel_id": "UCAeAB8ABXGoGMbXuYPmiu2A", "lang": "en", "topic_hint": "companies", "weight": 0.93, "desc": "用动画总结经典价值投资书籍与巴菲特理念" },
+    { "id": "yt_moneyxyz", "name": "MoneyXYZ", "channel_id": "UCh4QrR5V6reIojGpRqkTbYw", "lang": "zh", "topic_hint": "wealth", "weight": 0.92, "desc": "通俗讲解投资思维、指数与美股公司" },
+    { "id": "yt_sv101", "name": "硅谷101", "channel_id": "UCd5AYYgeVHSO8eafpnkix6A", "lang": "zh", "topic_hint": "tech_ai", "weight": 0.91, "desc": "深度拆解全球科技、AI 与商业趋势" },
+    { "id": "yt_newmoney", "name": "New Money", "channel_id": "UCvSXMi2LebwJEM1s4bz5IBA", "lang": "en", "topic_hint": "companies", "weight": 0.91, "desc": "价值投资案例与全球商业巨头剖析" },
     { "id": "yt_howmoneyworks", "name": "How Money Works", "channel_id": "UCkCGANrihzExmu9QiqZpPlQ", "lang": "en", "topic_hint": "wealth", "weight": 0.90, "desc": "解析个人理财、消费心理与宏观经济现象" }
   ],
   "xueqiu_feeds": [
-    { "id": "xq_hots", "name": "雪球热帖", "url": "https://rsshub.ktachibana.party/xueqiu/hots", "topic_hint": "companies", "weight": 0.83 },
-    { "id": "xq_today", "name": "雪球今日话题", "url": "https://rsshub.ktachibana.party/xueqiu/today", "topic_hint": "macro", "weight": 0.86 }
+    { "id": "xq_fang", "name": "不明真相的群众（方三文）", "url": "https://rsshub.ktachibana.party/xueqiu/user/1955602780", "topic_hint": "wealth", "weight": 0.84, "strict_filter": false },
+    { "id": "xq_hots", "name": "雪球热帖", "url": "https://rsshub.ktachibana.party/xueqiu/hots", "topic_hint": "companies", "weight": 0.78, "strict_filter": true }
   ],
   "default_rsshub_instances": [
     "https://rsshub.ktachibana.party"
   ],
   "x_handles": [
-    { "handle": "naval", "author": "Naval Ravikant", "topic_hint": "wealth", "weight": 1.0, "lang": "en" },
-    { "handle": "dotey", "author": "宝玉 (@dotey)", "topic_hint": "tech_ai", "weight": 0.95, "lang": "zh" },
-    { "handle": "emollick", "author": "Ethan Mollick", "topic_hint": "tech_ai", "weight": 0.95, "lang": "en" },
-    { "handle": "SahilBloom", "author": "Sahil Bloom", "topic_hint": "wealth", "weight": 0.90, "lang": "en" },
-    { "handle": "paulg", "author": "Paul Graham", "topic_hint": "wealth", "weight": 0.95, "lang": "en" },
     { "handle": "morganhousel", "author": "Morgan Housel", "topic_hint": "beginner", "weight": 0.97, "lang": "en" },
-    { "handle": "dollarsanddata", "author": "Nick Maggiulli", "topic_hint": "index_dca", "weight": 0.92, "lang": "en" },
-    { "handle": "awealthofcs", "author": "Ben Carlson", "topic_hint": "index_dca", "weight": 0.92, "lang": "en" },
-    { "handle": "benthompson", "author": "Ben Thompson", "topic_hint": "companies", "weight": 0.90, "lang": "en" },
-    { "handle": "karpathy", "author": "Andrej Karpathy", "topic_hint": "tech_ai", "weight": 1.0, "lang": "en" },
-    { "handle": "vista8", "author": "向阳乔木 (@vista8)", "topic_hint": "tech_ai", "weight": 0.90, "lang": "zh" },
-    { "handle": "simonw", "author": "Simon Willison", "topic_hint": "tech_ai", "weight": 0.90, "lang": "en" }
+    { "handle": "AswathDamodaran", "author": "Aswath Damodaran", "topic_hint": "companies", "weight": 0.96, "lang": "en" },
+    { "handle": "naval", "author": "Naval Ravikant", "topic_hint": "wealth", "weight": 0.95, "lang": "en" },
+    { "handle": "dollarsanddata", "author": "Nick Maggiulli", "topic_hint": "index_dca", "weight": 0.94, "lang": "en" },
+    { "handle": "awealthofcs", "author": "Ben Carlson", "topic_hint": "index_dca", "weight": 0.94, "lang": "en" },
+    { "handle": "MebFaber", "author": "Meb Faber", "topic_hint": "index_dca", "weight": 0.94, "lang": "en" },
+    { "handle": "benthompson", "author": "Ben Thompson", "topic_hint": "companies", "weight": 0.90, "lang": "en" }
   ],
   "rss_feeds": [
-    { "id": "naval_blog", "name": "Naval (nav.al)", "author": "Naval Ravikant", "url": "https://nav.al/feed", "topic_hint": "wealth", "lang": "en", "weight": 1.0, "max_items": 10 },
-    { "id": "farnam_street", "name": "Farnam Street", "author": "Shane Parrish", "url": "https://fs.blog/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.95, "max_items": 10 },
-    { "id": "sahil_bloom", "name": "Sahil Bloom", "author": "Sahil Bloom", "url": "https://www.sahilbloom.com/newsletter/rss.xml", "topic_hint": "wealth", "lang": "en", "weight": 0.90, "max_items": 10 },
-    { "id": "sspai", "name": "少数派", "author": "少数派", "url": "https://sspai.com/feed", "topic_hint": "wealth", "lang": "zh", "weight": 0.85, "max_items": 12 },
-    { "id": "paul_graham", "name": "Paul Graham Essays", "author": "Paul Graham", "url": "http://www.aaronsw.com/2002/feeds/pgessays.rss", "topic_hint": "wealth", "lang": "en", "weight": 1.0, "max_items": 10 },
-    { "id": "ofdollarsanddata", "name": "Of Dollars And Data", "author": "Nick Maggiulli", "url": "https://ofdollarsanddata.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.95, "max_items": 10 },
-    { "id": "awealthofcommonsense", "name": "A Wealth of Common Sense", "author": "Ben Carlson", "url": "https://awealthofcommonsense.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.92, "max_items": 10 },
-    { "id": "net_interest", "name": "Net Interest", "author": "Marc Rubinstein", "url": "https://www.netinterest.co/feed", "topic_hint": "companies", "lang": "en", "weight": 0.95, "max_items": 10 },
-    { "id": "the_generalist", "name": "The Generalist", "author": "Mario Gabriele", "url": "https://www.generalist.com/feed", "topic_hint": "companies", "lang": "en", "weight": 0.92, "max_items": 8 },
-    { "id": "one_useful_thing", "name": "Ethan Mollick", "author": "Ethan Mollick", "url": "https://www.oneusefulthing.org/feed", "topic_hint": "tech_ai", "lang": "en", "weight": 0.95, "max_items": 10 },
-    { "id": "stratechery", "name": "Stratechery", "author": "Ben Thompson", "url": "https://stratechery.com/feed/", "topic_hint": "tech_ai", "lang": "en", "weight": 0.95, "max_items": 10 },
-    { "id": "simon_willison", "name": "Simon Willison", "author": "Simon Willison", "url": "https://simonwillison.net/atom/everything/", "topic_hint": "tech_ai", "lang": "en", "weight": 0.88, "max_items": 12 },
-    { "id": "baoyu", "name": "宝玉的分享", "author": "宝玉", "url": "https://baoyu.io/feed.xml", "topic_hint": "tech_ai", "lang": "zh", "weight": 0.94, "max_items": 12 },
-    { "id": "ruanyifeng", "name": "阮一峰的网络日志", "author": "阮一峰", "url": "https://www.ruanyifeng.com/blog/atom.xml", "topic_hint": "tech_ai", "lang": "zh", "weight": 0.90, "max_items": 10 }
+    { "id": "damodaran", "name": "Musings on Markets", "author": "Aswath Damodaran", "url": "https://aswathdamodaran.blogspot.com/feeds/posts/default", "topic_hint": "companies", "lang": "en", "weight": 0.99, "max_items": 10 },
+    { "id": "net_interest", "name": "Net Interest", "author": "Marc Rubinstein", "url": "https://www.netinterest.co/feed", "topic_hint": "companies", "lang": "en", "weight": 0.97, "max_items": 10 },
+    { "id": "awealthofcommonsense", "name": "A Wealth of Common Sense", "author": "Ben Carlson", "url": "https://awealthofcommonsense.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.96, "max_items": 10 },
+    { "id": "ofdollarsanddata", "name": "Of Dollars And Data", "author": "Nick Maggiulli", "url": "https://ofdollarsanddata.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.96, "max_items": 10 },
+    { "id": "humbledollar", "name": "HumbleDollar", "author": "HumbleDollar", "url": "https://humbledollar.com/feed/", "topic_hint": "beginner", "lang": "en", "weight": 0.96, "max_items": 10 },
+    { "id": "behavioural_inv", "name": "Behavioural Investment", "author": "Joe Wiggins", "url": "https://behaviouralinvestment.com/feed/", "topic_hint": "beginner", "lang": "en", "weight": 0.96, "max_items": 10 },
+    { "id": "klement", "name": "Klement on Investing", "author": "Joachim Klement", "url": "https://klementoninvesting.substack.com/feed", "topic_hint": "macro", "lang": "en", "weight": 0.96, "max_items": 10 },
+    { "id": "monevator", "name": "Monevator", "author": "Monevator", "url": "https://monevator.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.96, "max_items": 10 },
+    { "id": "meb_faber", "name": "Meb Faber Research", "author": "Meb Faber", "url": "https://mebfaber.com/feed/", "topic_hint": "index_dca", "lang": "en", "weight": 0.95, "max_items": 8 },
+    { "id": "naval_blog", "name": "Naval (nav.al)", "author": "Naval Ravikant", "url": "https://nav.al/feed", "topic_hint": "wealth", "lang": "en", "weight": 0.95, "max_items": 8 },
+    { "id": "the_diff", "name": "The Diff", "author": "Byrne Hobart", "url": "https://www.thediff.co/feed", "topic_hint": "companies", "lang": "en", "weight": 0.94, "max_items": 6 },
+    { "id": "novel_investor", "name": "Novel Investor", "author": "Novel Investor", "url": "https://novelinvestor.com/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.94, "max_items": 6 },
+    { "id": "farnam_street", "name": "Farnam Street", "author": "Shane Parrish", "url": "https://fs.blog/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.93, "max_items": 8 },
+    { "id": "pragcap", "name": "Pragmatic Capitalism", "author": "Cullen Roche", "url": "https://www.pragcap.com/feed/", "topic_hint": "macro", "lang": "en", "weight": 0.93, "max_items": 6 },
+    { "id": "stratechery", "name": "Stratechery", "author": "Ben Thompson", "url": "https://stratechery.com/feed/", "topic_hint": "tech_ai", "lang": "en", "weight": 0.92, "max_items": 6 },
+    { "id": "fin_samurai", "name": "Financial Samurai", "author": "Sam Dogen", "url": "https://www.financialsamurai.com/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.91, "max_items": 6 }
   ],
   "community_apis": {
     "hn_enabled": true,
-    "hn_min_points": 200,
-    "hn_max_items": 20,
+    "hn_min_points": 180,
+    "hn_max_items": 30,
     "wscn_enabled": true,
-    "wscn_max_items": 15
+    "wscn_max_items": 20
   }
 }

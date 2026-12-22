@@ -139,7 +139,7 @@ export function NewsHubTab({
             <span className="eyebrow">INTELLIGENCE DESK</span>
             <h1 className="page-title">全网精选</h1>
             <p className="page-deck">
-              聚合 X、雪球、YouTube、大师长文、Hacker News 与华尔街见闻；过滤水帖，英文内容自动中译并支持原文对照。
+              精选全球估值、资产配置、行为金融与宏观长文（Damodaran / HumbleDollar / Monevator / Ben Felix 等），严格过滤雪球短线喊单、水帖与广告；英文内容自动中译并支持原文对照。
             </p>
           </div>
           <div className="page-header-actions">

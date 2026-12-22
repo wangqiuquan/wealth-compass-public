@@ -1,26 +1,21 @@
 """Multi-platform personal finance news noise-filter collector for 明镜理财 (Wealth Compass).
 
-Unifies Wealth Compass & X-Digest ingestion engines into one snapshot:
-- YouTube official Atom RSS (10 verified Chinese + English finance channels, with thumbnails)
-- Xueqiu (雪球) hot posts & today topics via RSSHub (filters short <25-char spam)
-- X native posts (12 handles):
-    Priority: TWITTERAPI_IO_KEY -> X_BEARER_TOKEN -> RSSHUB_BASE_URL -> free community RSSHub
-    + api.fxtwitter.com engagement enrichment for top 12 X posts (likes/retweets/replies/full text)
-- Verified author essays (14 RSS/Atom feeds, kind="essay")
-- Hacker News Algolia (points > 200, platform="hn", kind="community", engagement.points)
-- WallstreetCN global information flow (kind="flash")
+Strict curation focused on financial literacy (财商), asset allocation, valuation,
+behavioral finance, and macro investing:
+- YouTube official Atom RSS (11 verified channels; sponsor/member ad descriptions stripped)
+- Xueqiu (雪球) curated author + strictly filtered hot deep articles (zero plaza gossip)
+- X native posts (7 finance/investing handles, polite delay to avoid 429 + fxtwitter enrichment)
+- Master essays (16 full-text verified finance/economics/behavioral RSS/Atom feeds)
+- Hacker News Algolia (strictly finance/economics/investing stories with points > 180)
+- WallstreetCN global information flow (strictly macro/valuation/policy/earnings flashes)
 
-Optional Chinese LLM summarization:
-  If GEMINI_API_KEY or OPENAI_API_KEY is set, upgrades up to 15 newly added top English items
-  with Chinese titles and 3 concise key takeaways.
-
-Zero-key automatic Chinese translation via translate.googleapis.com gtx endpoint
-with numeric delimiter `|||9911|||`, 6-worker concurrency, 180s time budget, and
-persistent caching across incremental merges.
+Supports `--rebuild` to purge legacy noisy/removed sources while preserving cached
+Chinese translations for surviving items.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import html
 import json
@@ -36,7 +31,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse, quote
 
 import httpx
 
@@ -47,7 +42,7 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 
 RETENTION_DAYS = 90
 MAX_ITEMS = 600
-MAX_FX_ENRICH = 12
+MAX_FX_ENRICH = 10
 _GTRANS_URL = "https://translate.googleapis.com/translate_a/single"
 _TRANS_SEP = "\n|||9911|||\n"
 _TRANS_SEP_RE = re.compile(r"\s*\|\|\|\s*9911\s*\|\|\|\s*")
@@ -55,17 +50,102 @@ _TRANS_SEP_RE = re.compile(r"\s*\|\|\|\s*9911\s*\|\|\|\s*")
 _TAG_RE = re.compile(r"<[^>]+>")
 _SPACE_RE = re.compile(r"\s+")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_URL_RE = re.compile(r"https?://\S+")
 _TWEET_URL_RE = re.compile(r"https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]+)/status/(\d+)")
 _STRIP_QUERY_KEYS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "s", "t"}
 
 TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "beginner": ("beginner", "scam", "fraud", "saving", "budget", "emergency", "debt", "mistake", "personal finance", "psychology", "habit", "小白", "新手", "防骗", "避坑", "储蓄", "应急", "负债", "保本", "心态", "消费"),
-    "macro": ("fed", "interest rate", "inflation", "tariff", "treasury", "bond", "economy", "gdp", "currency", "dollar", "gold", "recession", "central bank", "宏观", "美联储", "利率", "降息", "加息", "通胀", "国债", "黄金", "汇率", "经济", "关税", "全球"),
-    "index_dca": ("index fund", "etf", "s&p 500", "dca", "dollar cost", "allocation", "rebalance", "dividend", "vanguard", "bogle", "portfolio", "指数", "定投", "宽基", "配置", "再平衡", "红利", "股息", "沪深300", "标普500", "纳斯达克", "基金"),
-    "companies": ("earnings", "valuation", "moat", "pe ", "roe", "balance sheet", "buffett", "berkshire", "apple", "nvidia", "tencent", "stock", "bank", "banking", "ipo", "财报", "估值", "护城河", "巴菲特", "茅台", "腾讯", "苹果", "英伟达", "营收", "利润", "龙头", "白马", "个股", "银行"),
-    "wealth": ("wealth", "compounding", "freedom", "rich", "money", "equity", "career", "leverage", "wisdom", "decision", "life", "thinking", "mindset", "growth", "财富", "复利", "自由", "致富", "认知", "思维", "长期主义", "人生", "创业", "资产", "成长", "读书"),
-    "tech_ai": ("ai", "llm", "gpt", "claude", "gemini", "agent", "chip", "semiconductor", "gpu", "software", "robot", "cloud", "startup", "openai", "anthropic", "deepseek", "open source", "developer", "科技", "人工智能", "大模型", "芯片", "半导体", "算力", "机器人", "开源", "互联网", "编程"),
+    "beginner": (
+        "beginner", "scam", "fraud", "saving", "budget", "emergency", "debt", "mistake",
+        "personal finance", "psychology", "habit", "behavior", "behaviour", "bias", "cognitive",
+        "小白", "新手", "防骗", "避坑", "储蓄", "应急", "负债", "保本", "心态", "消费", "行为金融", "偏误",
+    ),
+    "macro": (
+        "fed", "interest rate", "inflation", "deflation", "tariff", "treasury", "bond",
+        "economy", "economic", "gdp", "cpi", "currency", "dollar", "gold", "recession",
+        "central bank", "fiscal", "monetary", "macro", "credit",
+        "宏观", "美联储", "利率", "降息", "加息", "通胀", "通缩", "国债", "债券", "黄金", "汇率", "经济", "关税", "央行", "周期",
+    ),
+    "index_dca": (
+        "index fund", "etf", "s&p 500", "dca", "dollar cost", "allocation", "rebalance",
+        "dividend", "vanguard", "bogle", "portfolio", "passive", "asset allocation", "retirement", "fire", "safe withdrawal",
+        "指数", "定投", "宽基", "配置", "再平衡", "红利", "股息", "沪深300", "标普500", "纳斯达克", "基金", "资产配置", "养老",
+    ),
+    "companies": (
+        "earnings", "valuation", "dcf", "moat", "pe ", "roe", "roic", "balance sheet",
+        "cash flow", "free cash", "margin", "buffett", "berkshire", "munger", "apple",
+        "nvidia", "tencent", "stock", "bank", "banking", "equity", "intrinsic", "ipo", "financial statement",
+        "财报", "估值", "护城河", "巴菲特", "芒格", "茅台", "腾讯", "苹果", "英伟达", "营收", "利润", "自由现金流", "现金流", "净利率", "毛利率", "商业模式", "分红", "安全边际", "赔率",
+    ),
+    "wealth": (
+        "wealth", "compounding", "compound", "freedom", "rich", "money", "equity", "career",
+        "leverage", "wisdom", "decision", "thinking", "mindset", "growth", "financial independence", "risk",
+        "财富", "财商", "复利", "自由", "致富", "认知", "思维", "长期主义", "人生", "资产", "风险", "长期",
+    ),
+    "tech_ai": (
+        "ai", "llm", "gpt", "claude", "gemini", "agent", "chip", "semiconductor", "gpu",
+        "software", "robot", "cloud", "startup", "openai", "anthropic", "deepseek",
+        "科技", "人工智能", "大模型", "芯片", "半导体", "算力", "机器人", "互联网",
+    ),
 }
+
+# Strict noise blocklist: short-term stock pumping, gossip, spam, off-topic OS/gadget tinkering
+NOISE_BLOCKLIST_ZH: tuple[str, ...] = (
+    "涨停", "跌停", "连板", "打板", "首板", "妖股", "游资", "龙虎榜", "主力洗盘",
+    "抄底逃顶", "画的线", "图形", "冲动了", "首开", "网约车", "地铁涨价", "裤衩子",
+    "求救", "大肉", "吃面", "满仓干", "梭哈", "反包", "起爆", "仙股", "叫价",
+    "情绪溢价", "黑客攻击", "蓝屏", "oppo pad", "平板上运行", "加入会员", "会员专享",
+    "使用代码", "电力交易", "竞价", "滚搓", "摘挂牌", "明天也许", "懂王救命", "老黄误我",
+    "翻白肚", "不能和美联储作对", "年底又有盼头", "可以躺平了",
+)
+
+NOISE_BLOCKLIST_EN: tuple[str, ...] = (
+    "windows blue screen", "crowdstrike", "anna's archive", "macos", "boot loop",
+    "best budget apps", "best budgeting app", "surfshark", "nordvpn", "monarch money",
+    "#ad", "fundingpips",
+)
+
+FINANCE_CORE_KWS_ZH: tuple[str, ...] = (
+    "理财", "财商", "估值", "市盈率", "市净率", "分红", "股息", "护城河", "商业模式",
+    "资产配置", "指数", "定投", "复利", "利率", "国债", "通胀", "通缩", "宏观",
+    "财报", "现金流", "自由现金流", "毛利率", "净利率", "负债", "安全边际", "赔率",
+    "周期", "长期", "风险", "分散", "再平衡", "养老", "储蓄", "消费", "基金", "债券",
+    "黄金", "汇率", "美联储", "央行", "降息", "加息", "股市", "股票", "投资", "收益",
+    "资本", "银行", "金融", "盈利", "利润", "营收", "净资产", "经济", "ipo", "roe",
+    "pe", "pb", "etf", "gdp", "cpi", "erp", "dcf", "回撤", "仓位", "胜率",
+)
+
+FINANCE_CORE_KWS_EN: tuple[str, ...] = (
+    "invest", "valuation", "compound", "portfolio", "allocation", "index", "etf",
+    "dividend", "bond", "yield", "treasury", "inflation", "deflation", "recession",
+    "fed", "federal reserve", "central bank", "macro", "earnings", "cash flow", "moat",
+    "balance sheet", "risk", "behavior", "behaviour", "psychology", "saving", "retire",
+    "retirement", "wealth", "asset", "market", "equity", "stock", "finance", "financial",
+    "money", "economy", "economic", "capital", "bubble", "debt", "tariff", "tax",
+    "buffett", "munger", "bogle", "graham", "interest rate", "monetary", "fiscal",
+    "rebalance", "diversif", "withdrawal", "hedge", "fund", "dollar", "currency",
+    "bank", "credit", "gdp", "cpi", "pricing", "intrinsic", "margin of safety", "dcf",
+    "s&p", "nasdaq", "vanguard", "index fund", "personal finance", "net worth",
+)
+
+_YT_SPONSOR_PATTERNS = re.compile(
+    r"(sponsor|surfshark|nordvpn|expressvpn|incogni|monarch money|ground news|"
+    r"squarespace|skillshare|brilliant\.org|audible|promo code|use code|discount|"
+    r"referral|affiliate|patreon|buy me a coffee|merch\b|subscribe\b|follow me|"
+    r"twitter\.com|instagram\.com|tiktok\.com|discord\.gg|mailto:|#ad\b|fundingpips|"
+    r"newsletter|early access|exclusive q&a|时事通讯|尽早观看|独家问答|"
+    r"使用代码|折扣|加入会员|会员专享|订购链接|优惠码|赞助|课程链接|社群|微信|"
+    r"点这里|免费尝试|check out my|sign up for|my book|order now|link below|in the description|"
+    r"[▀▬━]{3,})",
+    flags=re.IGNORECASE,
+)
+
+_TIMESTAMP_LINE_RE = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\b")
+_XQ_BOILERPLATE_RE = re.compile(
+    r"^\s*来源[：:]\s*雪球(?:App)?[^（(]*[（(]https?://[^)）]+[)）]\s*",
+    flags=re.IGNORECASE,
+)
+_XQ_STOCK_TAG_RE = re.compile(r"\$([^($\n]{1,20})\([A-Z]{2,4}[A-Za-z0-9.]+\)\$")
 
 
 def strip_html(raw: str) -> str:
@@ -77,6 +157,123 @@ def strip_html(raw: str) -> str:
     text = _TAG_RE.sub(" ", text)
     lines = [_SPACE_RE.sub(" ", ln).strip() for ln in text.splitlines()]
     return "\n".join(ln for ln in lines if ln).strip()
+
+
+def clean_xueqiu_text(raw: str) -> str:
+    if not raw:
+        return ""
+    text = strip_html(raw)
+    text = _XQ_BOILERPLATE_RE.sub("", text)
+    text = re.sub(r"来源[：:]\s*雪球(?:App)?[^\n]*", "", text, flags=re.IGNORECASE)
+    text = text.replace("网页链接", " ")
+    text = _XQ_STOCK_TAG_RE.sub(r"\1", text)
+    text = _URL_RE.sub(" ", text)
+    lines = [_SPACE_RE.sub(" ", ln).strip() for ln in text.splitlines()]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def clean_youtube_description(raw: str, title: str, channel_desc: str = "") -> str:
+    if not raw:
+        return f"{title}。{channel_desc}".strip() if channel_desc else title
+    text = strip_html(raw)
+    kept_lines: list[str] = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if _YT_SPONSOR_PATTERNS.search(s):
+            continue
+        if _TIMESTAMP_LINE_RE.match(s):
+            continue
+        # Drop lines that are mostly URLs or hashtags
+        no_url = _URL_RE.sub("", s).strip()
+        if len(no_url) < 12:
+            continue
+        if no_url.count("#") >= 3 and len(no_url) < 90:
+            continue
+        if re.fullmatch(r"[\s\-_=*~·•★☆#]+", no_url):
+            continue
+        kept_lines.append(_SPACE_RE.sub(" ", no_url).strip())
+        if sum(len(x) for x in kept_lines) >= 1200:
+            break
+    cleaned = "\n".join(kept_lines).strip()
+    if len(cleaned) < 40:
+        fallback = f"{title}。{channel_desc}".strip() if channel_desc else title
+        return fallback
+    return cleaned[:1200]
+
+
+def clean_tweet_text(raw: str) -> str:
+    text = strip_html(raw)
+    text = _URL_RE.sub("", text)
+    lines = [_SPACE_RE.sub(" ", ln).strip() for ln in text.splitlines()]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def count_finance_hits(title: str, body: str) -> int:
+    text = f"{title} {body[:1600]}".lower()
+    hits = 0
+    seen: set[str] = set()
+    for kw in FINANCE_CORE_KWS_ZH:
+        if kw in text and kw not in seen:
+            seen.add(kw)
+            hits += 1
+    for kw in FINANCE_CORE_KWS_EN:
+        if kw in seen:
+            continue
+        # Use word boundary for short English acronyms / words to avoid false positives
+        if len(kw) <= 4 and kw.isascii():
+            if re.search(rf"\b{re.escape(kw)}\b", text):
+                seen.add(kw)
+                hits += 1
+        elif kw in text:
+            seen.add(kw)
+            hits += 1
+    return hits
+
+
+def matches_noise_blocklist(title: str, body: str) -> bool:
+    hay = f"{title} {body[:800]}".lower()
+    for kw in NOISE_BLOCKLIST_ZH:
+        if kw.lower() in hay:
+            return True
+    for kw in NOISE_BLOCKLIST_EN:
+        if kw.lower() in hay:
+            return True
+    return False
+
+
+def is_high_signal_item(
+    *,
+    platform: str,
+    title: str,
+    body: str,
+    strict_filter: bool = True,
+) -> bool:
+    if not title or len(title.strip()) < 4:
+        return False
+    if matches_noise_blocklist(title, body):
+        return False
+
+    non_url_body = _URL_RE.sub("", body).strip()
+    fin_hits = count_finance_hits(title, non_url_body)
+    title_hits = count_finance_hits(title, "")
+
+    if platform == "xueqiu":
+        if strict_filter:
+            return len(non_url_body) >= 260 and fin_hits >= 2
+        return len(non_url_body) >= 70
+    if platform == "hn":
+        return title_hits >= 1 and len(title) >= 10
+    if platform == "wallstreetcn":
+        return len(non_url_body) >= 40 and fin_hits >= 1
+    if platform == "blog":
+        return len(non_url_body) >= 120
+    if platform == "x":
+        return len(non_url_body) >= 45
+    if platform == "youtube":
+        return len(title.strip()) >= 6
+    return len(non_url_body) >= 40
 
 
 def canonicalize_url(url: str) -> str:
@@ -110,7 +307,7 @@ def estimate_read_minutes(text: str, lang: str, kind: str = "essay") -> int:
     if not text:
         return 1
     if kind == "video":
-        return max(3, min(20, 8))
+        return 8
     if lang == "zh":
         chars = len(_CJK_RE.findall(text))
         return max(1, min(30, math.ceil(max(chars, len(text) * 0.5) / 380)))
@@ -161,7 +358,11 @@ def _http_get(
             last_err = exc
             if attempt >= retries:
                 break
-            time.sleep(0.4 * (attempt + 1))
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in {429, 503}:
+                time.sleep(0.8 * (attempt + 1))
+            else:
+                time.sleep(0.4 * (attempt + 1))
     assert last_err is not None
     raise last_err
 
@@ -309,7 +510,7 @@ def extract_takeaways(title: str, body: str, lang: str) -> list[str]:
         return [title[:120]] if title else []
     sep = r"[。！？；\n]+" if lang == "zh" else r"(?<=[.!?])\s+|\n+"
     out: list[str] = []
-    for chunk in cleaned[:10]:
+    for chunk in cleaned[:12]:
         for s in re.split(sep, chunk):
             s = s.strip()
             if len(s) >= (14 if lang == "zh" else 30):
@@ -326,27 +527,45 @@ def score_item(
     now: datetime,
     kind: str,
     engagement: dict[str, int] | None = None,
+    *,
+    platform: str = "",
+    topic: str = "",
+    source_name: str = "",
+    finance_hits: int = 0,
 ) -> int:
-    # 1. Source authority (0-35)
-    s = 35.0 * max(0.4, min(1.0, weight))
-    # 2. Content depth (0-25)
-    depth_target = 300.0 if kind in {"video", "flash"} else (450.0 if kind == "community" else 1350.0)
-    s += 25.0 * (0.25 + 0.75 * min(1.0, body_len / depth_target))
-    # 3. Engagement signal (0-20)
+    # 1. Source authority (0-34)
+    s = 34.0 * max(0.4, min(1.0, weight))
+    # 2. Content depth (0-26)
+    depth_target = 600.0 if kind == "essay" else (320.0 if kind in {"video", "flash"} else 550.0)
+    s += 26.0 * (0.20 + 0.80 * min(1.0, body_len / depth_target))
+    # 3. Financial-literacy substance bonus (0-16)
+    s += 11.0 * min(1.0, finance_hits / 6.0)
+    if kind == "essay":
+        s += 3.0
+    if topic in {"beginner", "index_dca", "wealth", "companies"}:
+        s += 2.0
+    # 4. Engagement / Editorial baseline (0-12)
     eng = engagement or {}
     likes = max(0, int(eng.get("likes") or 0))
     rts = max(0, int(eng.get("retweets") or 0))
     points = max(0, int(eng.get("points") or 0))
     if likes or rts:
-        s += 20.0 * min(1.0, math.log1p(likes + rts * 2.5) / math.log1p(3000))
+        s += 12.0 * min(1.0, math.log1p(likes + rts * 2.5) / math.log1p(3000))
     elif points:
-        s += 20.0 * min(1.0, math.log1p(points) / math.log1p(1000))
+        s += 12.0 * min(1.0, math.log1p(points) / math.log1p(1000))
     else:
-        s += 10.0 if kind in {"essay", "video"} else 7.0
-    # 4. Recency (0-20)
+        s += 7.5 if kind in {"essay", "video"} else 5.0
+    # 5. Recency (0-12, gentler decay so timeless wealth essays stay elevated)
     age_days = max(0.0, (now - pub_dt).total_seconds() / 86400.0)
-    s += 20.0 * math.exp(-age_days / 21.0)
-    return max(10, min(99, round(s)))
+    s += 12.0 * math.exp(-age_days / 35.0)
+
+    val = round(s)
+    # Hard caps so short flashes & hot posts never drown out deep master essays
+    if kind == "flash":
+        val = min(val, 78)
+    if platform == "xueqiu":
+        val = min(val, 85 if "方三文" in source_name else 82)
+    return max(10, min(98, val))
 
 
 def fetch_x_via_twitterapi_io(
@@ -369,22 +588,23 @@ def fetch_x_via_twitterapi_io(
             for tw in tweets[:8]:
                 if tw.get("isReply") or tw.get("retweeted_tweet"):
                     continue
-                text = str(tw.get("text") or "").strip()
-                if len(text) < 45:
+                raw_text = str(tw.get("text") or "").strip()
+                clean = clean_tweet_text(raw_text)
+                if len(clean) < 45 or matches_noise_blocklist(clean, clean):
                     continue
                 tid = str(tw.get("id") or "")
                 url = f"https://x.com/{handle}/status/{tid}" if tid else f"https://x.com/{handle}"
                 out.append({
-                    "title": text.splitlines()[0][:100],
-                    "body": text[:2000],
+                    "title": clean.splitlines()[0][:100],
+                    "body": clean[:2000],
                     "url": url,
-                    "author": h.get("author") or h.get("name") or handle,
+                    "author": h.get("author") or handle,
                     "source_name": f"X · @{handle}",
                     "platform": "x",
                     "kind": "community",
-                    "lang": h.get("lang") or detect_lang(text),
+                    "lang": h.get("lang") or detect_lang(clean),
                     "topic_hint": h.get("topic_hint", "wealth"),
-                    "weight": float(h.get("weight", 0.90)),
+                    "weight": float(h.get("weight", 0.92)),
                     "published_raw": tw.get("createdAt") or "",
                     "engagement": {
                         "likes": int(tw.get("likeCount") or 0),
@@ -419,21 +639,21 @@ def fetch_x_via_official_api(
                 retries=1,
             )
             for tw in (t_resp.json().get("data") or []):
-                text = str(tw.get("text") or "").strip()
-                if len(text) < 45:
+                clean = clean_tweet_text(str(tw.get("text") or ""))
+                if len(clean) < 45 or matches_noise_blocklist(clean, clean):
                     continue
                 pm = tw.get("public_metrics") or {}
                 out.append({
-                    "title": text.splitlines()[0][:100],
-                    "body": text[:2000],
+                    "title": clean.splitlines()[0][:100],
+                    "body": clean[:2000],
                     "url": f"https://x.com/{handle}/status/{tw.get('id')}",
-                    "author": h.get("author") or h.get("name") or handle,
+                    "author": h.get("author") or handle,
                     "source_name": f"X · @{handle}",
                     "platform": "x",
                     "kind": "community",
-                    "lang": h.get("lang") or detect_lang(text),
+                    "lang": h.get("lang") or detect_lang(clean),
                     "topic_hint": h.get("topic_hint", "wealth"),
-                    "weight": float(h.get("weight", 0.90)),
+                    "weight": float(h.get("weight", 0.92)),
                     "published_raw": tw.get("created_at") or "",
                     "engagement": {
                         "likes": int(pm.get("like_count") or 0),
@@ -454,7 +674,9 @@ def fetch_x_via_rsshub(
     out: list[dict[str, Any]] = []
     errs: dict[str, str] = {}
     candidates_for_fx: list[dict[str, Any]] = []
-    for h in handles:
+    for idx, h in enumerate(handles):
+        if idx > 0:
+            time.sleep(0.6)
         handle = h["handle"]
         fetched_items: list[dict[str, Any]] | None = None
         last_err = "no_instance"
@@ -472,22 +694,25 @@ def fetch_x_via_rsshub(
         kept = 0
         for e in fetched_items:
             raw_title = strip_html(e.get("title") or "")
-            body = strip_html(e.get("body") or "") or raw_title
             if raw_title.startswith("RT ") or raw_title.startswith("Re "):
                 continue
-            if len(body) < 35:
+            body_clean = clean_tweet_text(e.get("body") or raw_title)
+            title_clean = clean_tweet_text(raw_title or body_clean.splitlines()[0])
+            if len(body_clean) < 45:
+                continue
+            if matches_noise_blocklist(title_clean, body_clean):
                 continue
             rec = {
-                "title": (raw_title or body.splitlines()[0])[:100],
-                "body": body[:2000],
+                "title": (title_clean or body_clean.splitlines()[0])[:100],
+                "body": body_clean[:2000],
                 "url": e["url"],
-                "author": h.get("author") or h.get("name") or handle,
+                "author": h.get("author") or handle,
                 "source_name": f"X · @{handle}",
                 "platform": "x",
                 "kind": "community",
-                "lang": h.get("lang") or detect_lang(body),
+                "lang": h.get("lang") or detect_lang(body_clean),
                 "topic_hint": h.get("topic_hint", "wealth"),
-                "weight": float(h.get("weight", 0.90)),
+                "weight": float(h.get("weight", 0.92)),
                 "published_raw": e.get("published_raw") or "",
                 "engagement": {},
             }
@@ -497,12 +722,11 @@ def fetch_x_via_rsshub(
             if kept >= 4:
                 break
 
-    # Bounded engagement enrichment via api.fxtwitter.com for top 12 X posts (newest high-weight across diverse handles)
+    # Enrich engagement for top 10 X posts across diverse handles
     candidates_for_fx.sort(
         key=lambda x: (float(x.get("weight", 0.9)), parse_dt(x.get("published_raw"), fallback=datetime(1970, 1, 1, tzinfo=UTC)).timestamp()),
         reverse=True,
     )
-    # Prefer newest high-weight posts across diverse handles
     seen_handles: set[str] = set()
     ordered_fx: list[dict[str, Any]] = []
     for rec in candidates_for_fx:
@@ -527,9 +751,10 @@ def fetch_x_via_rsshub(
             parsed = parse_fxtwitter_tweet(r.json())
             if not parsed:
                 continue
-            if parsed["text"]:
-                rec["body"] = parsed["text"][:2400]
-                rec["title"] = parsed["text"].splitlines()[0][:100]
+            cleaned = clean_tweet_text(parsed["text"])
+            if len(cleaned) >= 45:
+                rec["body"] = cleaned[:2400]
+                rec["title"] = cleaned.splitlines()[0][:100]
             rec["engagement"] = {
                 "likes": parsed["likes"],
                 "retweets": parsed["retweets"],
@@ -551,12 +776,12 @@ def fetch_community_apis(
     health: dict[str, dict[str, Any]] = {}
 
     if cfg.get("hn_enabled", True):
-        min_pts = int(cfg.get("hn_min_points", 200))
-        limit = int(cfg.get("hn_max_items", 20))
+        min_pts = int(cfg.get("hn_min_points", 180))
+        limit = int(cfg.get("hn_max_items", 30))
         try:
             r = _http_get(
                 client,
-                f"https://hn.algolia.com/api/v1/search?tags=story&numericFilters=points>{min_pts}&hitsPerPage={limit}",
+                f"https://hn.algolia.com/api/v1/search?query=investing%20OR%20economy%20OR%20finance%20OR%20inflation%20OR%20market&tags=story&numericFilters=points>{min_pts}&hitsPerPage={limit}",
                 retries=2,
             )
             hits = r.json().get("hits") or []
@@ -569,27 +794,30 @@ def fetch_community_apis(
                 pts = int(h.get("points") or 0)
                 comments = int(h.get("num_comments") or 0)
                 story_body = strip_html(h.get("story_text") or "")
+                body = story_body[:1200] if story_body else f"Hacker News finance & economics discussion ({pts} points, {comments} comments)."
+                if not is_high_signal_item(platform="hn", title=title, body=body):
+                    continue
                 out.append({
                     "title": title[:140],
-                    "body": story_body[:1200] if story_body else f"Hacker News trending discussion: {pts} points and {comments} comments.",
+                    "body": body,
                     "url": url,
                     "author": h.get("author") or "HN",
                     "source_name": "Hacker News",
                     "platform": "hn",
                     "kind": "community",
                     "lang": detect_lang(title),
-                    "topic_hint": "tech_ai",
+                    "topic_hint": "macro",
                     "weight": 0.85,
                     "published_raw": h.get("created_at") or "",
                     "engagement": {"points": pts, "replies": comments},
                 })
                 kept += 1
-            health["hacker_news"] = {"name": "Hacker News", "status": "ok" if kept else "empty", "count": kept}
+            health["hacker_news"] = {"name": "Hacker News", "status": "ok", "count": kept}
         except Exception as exc:  # noqa: BLE001
             health["hacker_news"] = {"name": "Hacker News", "status": "error", "count": 0, "error": type(exc).__name__}
 
     if cfg.get("wscn_enabled", True):
-        limit = int(cfg.get("wscn_max_items", 15))
+        limit = int(cfg.get("wscn_max_items", 20))
         try:
             r = _http_get(
                 client,
@@ -603,7 +831,9 @@ def fetch_community_apis(
                 title = strip_html(str(res.get("title") or ""))
                 uri = str(res.get("uri") or "")
                 summary = strip_html(str(res.get("content_short") or res.get("content") or ""))
-                if not title or not uri or len(summary) < 12:
+                if not title or not uri:
+                    continue
+                if not is_high_signal_item(platform="wallstreetcn", title=title, body=summary):
                     continue
                 author_info = res.get("author") or {}
                 out.append({
@@ -616,7 +846,7 @@ def fetch_community_apis(
                     "kind": "flash",
                     "lang": "zh",
                     "topic_hint": "macro",
-                    "weight": 0.86,
+                    "weight": 0.82,
                     "published_raw": res.get("display_time") or "",
                     "engagement": {},
                 })
@@ -629,7 +859,6 @@ def fetch_community_apis(
 
 
 def _optional_llm_enrich(client: httpx.Client, new_items: list[dict[str, Any]]) -> int:
-    """Optional Chinese title + 3-point takeaway enrichment if GEMINI_API_KEY / OPENAI_API_KEY is configured."""
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not gemini_key and not openai_key:
@@ -786,26 +1015,80 @@ def translate_english_items(
     return ok_cnt
 
 
+def build_allowed_sources(cfg: dict[str, Any]) -> set[str]:
+    allowed: set[str] = {"Hacker News", "华尔街见闻"}
+    for ch in cfg.get("youtube_channels") or []:
+        allowed.add(ch["name"])
+    for xq in cfg.get("xueqiu_feeds") or []:
+        allowed.add(xq["name"])
+    for h in cfg.get("x_handles") or []:
+        allowed.add(f"X · @{h['handle']}")
+    for feed in cfg.get("rss_feeds") or []:
+        allowed.add(feed["name"])
+    return allowed
+
+
+def build_translation_cache(existing_items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    cache: dict[str, dict[str, Any]] = {}
+    for it in existing_items:
+        iid = str(it.get("id") or "")
+        if not iid:
+            continue
+        if it.get("title_zh") and it.get("summary_zh"):
+            # Do not reuse translations of old sponsor/noise descriptions
+            old_sum = str(it.get("summary") or "")
+            if _YT_SPONSOR_PATTERNS.search(old_sum):
+                continue
+            cache[iid] = {
+                "title_zh": it["title_zh"],
+                "summary_zh": it["summary_zh"],
+                "body_excerpt_zh": it.get("body_excerpt_zh") or it["summary_zh"],
+                "takeaways_zh": it.get("takeaways_zh") or [],
+            }
+    return cache
+
+
 def normalize_and_merge(
     raw_records: list[dict[str, Any]],
     existing_items: list[dict[str, Any]],
     *,
     now: datetime,
+    allowed_sources: set[str] | None = None,
+    translation_cache: dict[str, dict[str, Any]] | None = None,
+    rebuild: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     cutoff = now - timedelta(days=RETENTION_DAYS)
     by_id: dict[str, dict[str, Any]] = {}
-    for old in existing_items:
-        if old.get("id"):
+    tr_cache = translation_cache or {}
+
+    if not rebuild:
+        for old in existing_items:
+            iid = str(old.get("id") or "")
+            if not iid:
+                continue
+            src = str(old.get("source_name") or "")
+            if allowed_sources is not None and src not in allowed_sources:
+                continue
+            old_title = str(old.get("title") or "")
+            old_body = str(old.get("body_excerpt") or old.get("summary") or "")
+            old_plat = str(old.get("platform") or "")
+            if not is_high_signal_item(
+                platform=old_plat,
+                title=old_title,
+                body=old_body,
+                strict_filter=("方三文" not in src),
+            ):
+                continue
             copy = dict(old)
             if "read_minutes" not in copy:
                 copy["read_minutes"] = estimate_read_minutes(
-                    str(copy.get("body_excerpt") or copy.get("summary") or copy.get("title") or ""),
+                    old_body or old_title,
                     str(copy.get("lang") or "en"),
                     str(copy.get("kind") or "essay"),
                 )
             if "engagement" not in copy or not isinstance(copy.get("engagement"), dict):
                 copy["engagement"] = {}
-            by_id[copy["id"]] = copy
+            by_id[iid] = copy
 
     seen_titles = {re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", (x.get("title") or "").lower())[:60] for x in by_id.values()}
     new_cnt = 0
@@ -817,7 +1100,6 @@ def normalize_and_merge(
         fid = item_id_of(url, title)
         tkey = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", title.lower())[:60]
         if fid in by_id:
-            # Refresh engagement metrics if freshly enriched while preserving cached Chinese translations
             new_eng = rec.get("engagement") or {}
             if any(new_eng.values()):
                 by_id[fid]["engagement"] = new_eng
@@ -825,24 +1107,46 @@ def normalize_and_merge(
         if tkey and tkey in seen_titles:
             continue
         body = strip_html(str(rec.get("body") or title))[:1600]
+        plat = str(rec.get("platform") or "web")
+        src_name = str(rec.get("source_name") or "")
+        if not is_high_signal_item(
+            platform=plat,
+            title=title,
+            body=body,
+            strict_filter=bool(rec.get("strict_filter", True)),
+        ):
+            continue
+
         pub_dt = parse_dt(rec.get("published_raw"), fallback=now)
         if pub_dt > now + timedelta(days=1):
             pub_dt = now
         lang = rec.get("lang") or detect_lang(f"{title} {body[:200]}")
         topic, tags = classify_topic(title, body, rec.get("topic_hint", "macro"))
-        kind = rec.get("kind", "essay")
+        kind = str(rec.get("kind", "essay"))
         engagement = rec.get("engagement") if isinstance(rec.get("engagement"), dict) else {}
-        q_score = score_item(float(rec.get("weight", 0.85)), len(body), pub_dt, now, kind, engagement)
+        fin_hits = count_finance_hits(title, body)
+        q_score = score_item(
+            float(rec.get("weight", 0.85)),
+            len(body),
+            pub_dt,
+            now,
+            kind,
+            engagement,
+            platform=plat,
+            topic=topic,
+            source_name=src_name,
+            finance_hits=fin_hits,
+        )
         summary = body[:440] + ("…" if len(body) > 440 else "")
-        by_id[fid] = {
+        item: dict[str, Any] = {
             "id": fid,
             "title": title[:160],
             "summary": summary,
             "body_excerpt": body[:1600],
             "url": url,
-            "author": rec.get("author") or rec.get("source_name") or "",
-            "source_name": rec.get("source_name") or "",
-            "platform": rec.get("platform") or "web",
+            "author": rec.get("author") or src_name,
+            "source_name": src_name,
+            "platform": plat,
             "kind": kind,
             "topic": topic,
             "tags": tags,
@@ -855,14 +1159,23 @@ def normalize_and_merge(
             "engagement": engagement,
             "takeaways": extract_takeaways(title, body, lang),
         }
+        # Reuse verified Chinese translation cache if item survived unchanged
+        cached = tr_cache.get(fid)
+        if cached:
+            item["title_zh"] = cached["title_zh"]
+            item["summary_zh"] = cached["summary_zh"]
+            item["body_excerpt_zh"] = cached["body_excerpt_zh"]
+            if cached.get("takeaways_zh"):
+                item["takeaways_zh"] = cached["takeaways_zh"]
+        by_id[fid] = item
         seen_titles.add(tkey)
         new_cnt += 1
 
     kept = [
         it for it in by_id.values()
-        if parse_dt(it.get("published_at"), fallback=now) >= cutoff or it.get("quality_score", 0) >= 72
+        if parse_dt(it.get("published_at"), fallback=now) >= cutoff or it.get("quality_score", 0) >= 75
     ]
-    kept.sort(key=lambda x: (x.get("published_at", ""), x.get("quality_score", 0)), reverse=True)
+    kept.sort(key=lambda x: (x.get("quality_score", 0), x.get("published_at", "")), reverse=True)
     return kept[:MAX_ITEMS], new_cnt
 
 
@@ -878,39 +1191,58 @@ def compute_daily_14d(items: list[dict[str, Any]], now_bj: datetime) -> list[dic
 
 
 def pick_top6(items: list[dict[str, Any]]) -> list[str]:
-    """Balanced Top 6 spanning video + X/Xueqiu + essay + macro/flash."""
-    pool = sorted(items[:160], key=lambda x: (x.get("quality_score", 0), x.get("published_at", "")), reverse=True)
+    """Balanced, diverse Top 6: 2 deep essays + 2 educational videos + 1 high-signal X/Xueqiu + 1 macro/flash."""
+    pool = sorted(items, key=lambda x: (x.get("quality_score", 0), x.get("published_at", "")), reverse=True)
     chosen: list[str] = []
+    used_sources: set[str] = set()
 
     def _pick_first(pred) -> bool:
         for it in pool:
-            if it["id"] not in chosen and pred(it):
+            if it["id"] in chosen:
+                continue
+            src = str(it.get("source_name") or "")
+            if src in used_sources:
+                continue
+            if pred(it):
                 chosen.append(it["id"])
+                used_sources.add(src)
                 return True
         return False
 
-    # 2 videos, 1 X post, 1 Xueqiu post, 1 essay, 1 macro/flash (or HN fallback)
-    _pick_first(lambda x: x.get("kind") == "video")
-    _pick_first(lambda x: x.get("kind") == "video")
-    _pick_first(lambda x: x.get("platform") == "x")
-    _pick_first(lambda x: x.get("platform") == "xueqiu")
     _pick_first(lambda x: x.get("kind") == "essay")
-    _pick_first(lambda x: x.get("kind") == "flash" or x.get("topic") == "macro")
+    _pick_first(lambda x: x.get("kind") == "essay")
+    _pick_first(lambda x: x.get("kind") == "video")
+    _pick_first(lambda x: x.get("kind") == "video")
+    if not _pick_first(lambda x: x.get("platform") in {"xueqiu", "x"} and int(x.get("quality_score") or 0) >= 76):
+        _pick_first(lambda x: x.get("kind") == "essay")
+    _pick_first(lambda x: x.get("topic") == "macro" or x.get("kind") == "flash")
 
     for it in pool:
-        if it["id"] not in chosen:
-            chosen.append(it["id"])
         if len(chosen) >= 6:
             break
+        src = str(it.get("source_name") or "")
+        if it["id"] not in chosen and src not in used_sources:
+            chosen.append(it["id"])
+            used_sources.add(src)
+    for it in pool:
+        if len(chosen) >= 6:
+            break
+        if it["id"] not in chosen:
+            chosen.append(it["id"])
     return chosen[:6]
 
 
-def write_news_snapshot_atomic(snapshot: dict[str, Any], target_path: Path = OUTPUT_PATH) -> None:
+def write_news_snapshot_atomic(
+    snapshot: dict[str, Any],
+    target_path: Path = OUTPUT_PATH,
+    *,
+    allow_shrink: bool = False,
+) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     cnt = len(snapshot.get("items") or [])
     if cnt == 0:
         raise RuntimeError("Refusing to write empty news snapshot")
-    if target_path.exists():
+    if target_path.exists() and not allow_shrink:
         try:
             old = json.loads(target_path.read_text(encoding="utf-8"))
             old_cnt = len(old.get("items") or [])
@@ -923,8 +1255,9 @@ def write_news_snapshot_atomic(snapshot: dict[str, Any], target_path: Path = OUT
     tmp.replace(target_path)
 
 
-def build_news_snapshot() -> dict[str, Any]:
+def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
     cfg = json.loads(SOURCES_PATH.read_text(encoding="utf-8"))
+    allowed_sources = build_allowed_sources(cfg)
     now = datetime.now(UTC)
     now_bj = now.astimezone(BEIJING_TZ)
     existing: list[dict[str, Any]] = []
@@ -933,6 +1266,7 @@ def build_news_snapshot() -> dict[str, Any]:
             existing = json.loads(OUTPUT_PATH.read_text(encoding="utf-8")).get("items") or []
         except json.JSONDecodeError:
             existing = []
+    tr_cache = build_translation_cache(existing)
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
@@ -942,42 +1276,52 @@ def build_news_snapshot() -> dict[str, Any]:
     health: dict[str, dict[str, Any]] = {}
 
     with httpx.Client(timeout=18.0, headers=headers, follow_redirects=True) as client:
-        # 1. YouTube official Atom RSS (10 verified channels)
-        for ch in cfg.get("youtube_channels") or []:
+        # 1. YouTube official Atom RSS (10 verified channels, sponsor-stripped)
+        for ch_idx, ch in enumerate(cfg.get("youtube_channels") or []):
+            if ch_idx > 0:
+                time.sleep(0.5)
             cid = ch["channel_id"]
             try:
-                r = _http_get(client, f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", retries=1)
+                r = _http_get(client, f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", retries=2)
                 vids = parse_youtube_atom(r.text)[:6]
+                kept = 0
                 for v in vids:
+                    clean_desc = clean_youtube_description(v.get("body") or "", v["title"], ch.get("desc", ""))
+                    if matches_noise_blocklist(v["title"], clean_desc):
+                        continue
                     raw.append({
                         **v,
+                        "body": clean_desc,
                         "author": ch["name"],
                         "source_name": ch["name"],
                         "platform": "youtube",
                         "kind": "video",
                         "lang": ch.get("lang", "en"),
                         "topic_hint": ch.get("topic_hint", "macro"),
-                        "weight": ch.get("weight", 0.90),
+                        "weight": ch.get("weight", 0.92),
                         "engagement": {},
                     })
-                health[ch["id"]] = {"name": f"YT·{ch['name']}", "status": "ok" if vids else "empty", "count": len(vids)}
+                    kept += 1
+                health[ch["id"]] = {"name": f"YT·{ch['name']}", "status": "ok" if kept else "empty", "count": kept}
             except Exception as exc:  # noqa: BLE001
                 health[ch["id"]] = {"name": f"YT·{ch['name']}", "status": "error", "count": 0, "error": type(exc).__name__}
 
-        # 2. Xueqiu hot posts & today topics via RSSHub (filter <25-char spam)
+        # 2. Xueqiu curated author + strictly filtered hot deep articles
         for xq in cfg.get("xueqiu_feeds") or []:
+            strict = bool(xq.get("strict_filter", True))
             try:
                 r = _http_get(client, xq["url"], retries=1)
                 entries = parse_rss_or_atom(r.text)[:20]
                 kept = 0
                 for e in entries:
-                    body = strip_html(e.get("body") or "")
-                    title = strip_html(e.get("title") or "")
-                    if len(body) + len(title) < 25:
+                    clean_body = clean_xueqiu_text(e.get("body") or "")
+                    raw_title = clean_xueqiu_text(e.get("title") or "")
+                    title = (raw_title or clean_body.splitlines()[0] if (raw_title or clean_body) else "")[:120]
+                    if not is_high_signal_item(platform="xueqiu", title=title, body=clean_body, strict_filter=strict):
                         continue
                     raw.append({
-                        "title": title[:120] if title else body[:60],
-                        "body": body or title,
+                        "title": title,
+                        "body": clean_body,
                         "url": e["url"],
                         "author": e.get("author") or xq["name"],
                         "source_name": xq["name"],
@@ -985,16 +1329,17 @@ def build_news_snapshot() -> dict[str, Any]:
                         "kind": "community",
                         "lang": "zh",
                         "topic_hint": xq.get("topic_hint", "companies"),
-                        "weight": xq.get("weight", 0.84),
+                        "weight": xq.get("weight", 0.80),
+                        "strict_filter": strict,
                         "published_raw": e.get("published_raw") or "",
                         "engagement": {},
                     })
                     kept += 1
-                health[xq["id"]] = {"name": xq["name"], "status": "ok" if kept else "empty", "count": kept}
+                health[xq["id"]] = {"name": xq["name"], "status": "ok", "count": kept}
             except Exception as exc:  # noqa: BLE001
                 health[xq["id"]] = {"name": xq["name"], "status": "error", "count": 0, "error": type(exc).__name__}
 
-        # 3. X native posts (12 handles, pluggable engine + fxtwitter top-12 enrichment)
+        # 3. X native posts (7 finance/investing handles)
         twitterapi_key = os.getenv("TWITTERAPI_IO_KEY", "").strip()
         x_bearer = os.getenv("X_BEARER_TOKEN", "").strip()
         custom_rsshub = os.getenv("RSSHUB_BASE_URL", "").strip()
@@ -1022,7 +1367,7 @@ def build_news_snapshot() -> dict[str, Any]:
             "fx_enriched": fx_ok,
         }
 
-        # 4. All 14 verified author essays RSS/Atom feeds
+        # 4. 16 verified full-text finance/economics/behavioral RSS/Atom blogs
         for feed in cfg.get("rss_feeds") or []:
             try:
                 r = _http_get(client, feed["url"], retries=2)
@@ -1034,9 +1379,11 @@ def build_news_snapshot() -> dict[str, Any]:
                     body = strip_html(e.get("body") or "")
                     if not title or not e.get("url"):
                         continue
+                    if not is_high_signal_item(platform="blog", title=title, body=body):
+                        continue
                     raw.append({
                         "title": title[:140],
-                        "body": body[:2400] if body else title,
+                        "body": body[:2400],
                         "url": e["url"],
                         "author": feed.get("author") or feed["name"],
                         "source_name": feed["name"],
@@ -1044,7 +1391,7 @@ def build_news_snapshot() -> dict[str, Any]:
                         "kind": "essay",
                         "lang": feed.get("lang") or detect_lang(f"{title} {body[:200]}"),
                         "topic_hint": feed.get("topic_hint", "wealth"),
-                        "weight": float(feed.get("weight", 0.92)),
+                        "weight": float(feed.get("weight", 0.94)),
                         "published_raw": e.get("published_raw") or "",
                         "engagement": {},
                     })
@@ -1053,15 +1400,22 @@ def build_news_snapshot() -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001
                 health[feed["id"]] = {"name": feed["name"], "status": "error", "count": 0, "error": type(exc).__name__}
 
-        # 5. Community APIs: HN Algolia (points > 200) + WallstreetCN global flow
+        # 5. Community APIs: HN finance/economics + WallstreetCN macro/policy/earnings
         comm_cfg = cfg.get("community_apis") or {}
         comm_rows, comm_health = fetch_community_apis(client, comm_cfg)
         raw.extend(comm_rows)
         health.update(comm_health)
 
-        # 6. Merge & optional LLM enrichment + zero-key concurrent Chinese auto-translation
+        # 6. Merge, purge disallowed/noisy legacy entries, translate surviving EN items
         existing_ids = {str(x.get("id") or "") for x in existing}
-        items, new_cnt = normalize_and_merge(raw, existing, now=now)
+        items, new_cnt = normalize_and_merge(
+            raw,
+            existing,
+            now=now,
+            allowed_sources=allowed_sources,
+            translation_cache=tr_cache,
+            rebuild=rebuild,
+        )
         new_items = [it for it in items if it.get("id") not in existing_ids]
         llm_enriched = _optional_llm_enrich(client, new_items)
         translated_cnt = translate_english_items(client, items, max_per_run=250)
@@ -1080,7 +1434,7 @@ def build_news_snapshot() -> dict[str, Any]:
             "llm_enriched": llm_enriched,
             "new_this_run": new_cnt,
             "translated_this_run": translated_cnt,
-            "version": "wealth-compass-news-v2",
+            "version": "wealth-compass-news-v3",
         },
         "topics": cfg["topics"],
         "stats": {
@@ -1097,14 +1451,18 @@ def build_news_snapshot() -> dict[str, Any]:
 
 
 def main() -> int:
-    snap = build_news_snapshot()
-    write_news_snapshot_atomic(snap, OUTPUT_PATH)
+    parser = argparse.ArgumentParser(description="Update Wealth Compass curated finance news snapshot")
+    parser.add_argument("--rebuild", action="store_true", help="Purge legacy items and rebuild cleanly from curated sources")
+    args = parser.parse_args()
+
+    snap = build_news_snapshot(rebuild=args.rebuild)
+    write_news_snapshot_atomic(snap, OUTPUT_PATH, allow_shrink=args.rebuild)
     kb = OUTPUT_PATH.stat().st_size / 1024.0
     st = snap["stats"]
     ok_src = sum(1 for v in st["source_health"].values() if v["status"] == "ok")
     en_items = [it for it in snap["items"] if it.get("lang") == "en"]
-    tr_items = [it for it in en_items if it.get("title_zh")]
-    print(f"[OK] Wrote {OUTPUT_PATH} ({kb:.1f} KB) total={st['total_items']} new={snap['meta']['new_this_run']} translated={snap['meta']['translated_this_run']} x_engine={snap['meta']['x_engine']}")
+    tr_items = [it for it in en_items if it.get("title_zh") and it.get("summary_zh")]
+    print(f"[OK] Wrote {OUTPUT_PATH} ({kb:.1f} KB) rebuild={args.rebuild} total={st['total_items']} new={snap['meta']['new_this_run']} translated={snap['meta']['translated_this_run']} x_engine={snap['meta']['x_engine']}")
     print(f"[PLATFORMS] {st['by_platform']}")
     print(f"[KINDS] {st['by_kind']}")
     print(f"[TOPICS] {st['by_topic']}")

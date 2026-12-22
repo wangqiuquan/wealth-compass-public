@@ -333,7 +333,7 @@ export default function App() {
             <span className="footer-tagline">独立 · 客观 · 零广告 · 每日自动更新</span>
           </div>
           <div className="footer-line">
-            数据来源：Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · YouTube · 雪球 · X · Hacker News · 大师专栏 · 华尔街见闻
+            数据来源：Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · Damodaran · HumbleDollar · Monevator · Behavioural Investment · YouTube · 雪球深度 · X · 华尔街见闻
           </div>
           {globalSnap && newsSnap && (
             <div className="footer-line muted mono">
