@@ -12,17 +12,31 @@ import {
   type ISeriesApi,
   type Time,
 } from 'lightweight-charts';
-import type { GlobalSnapshot, MasterStylePref, StockCashflowRow, StockDividendRow, StockItem, WatchItem } from '../types';
+import type {
+  GlobalSnapshot,
+  MasterStylePref,
+  StockCashflowRow,
+  StockDividendRow,
+  StockItem,
+  StockNewsItem,
+  StockNoticeItem,
+  StockReportItem,
+  WatchItem,
+} from '../types';
 import type { TabKey } from '../App';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor } from '../format';
 import {
   fetchEtfNavEstimate,
+  fetchFullKline,
   fetchIntradayTrends,
   fetchKline,
   fetchLiveQuote,
   fetchStockCashflow,
   fetchStockDividends,
   fetchStockFinancials,
+  fetchStockNews,
+  fetchStockNotices,
+  fetchStockReports,
   fetchZzshareValuationHistory,
   searchAShareAndEtf,
   type EtfNavInfo,
@@ -401,6 +415,8 @@ export function ChartTerminalTab({
   const [target, setTarget] = useState<WatchItem>(() => initialTarget || watchlist[0] || QUICK_PRESETS[0]);
   const [timeframe, setTimeframe] = useState<TimeframeKey>('101');
   const [fqt, setFqt] = useState<0 | 1 | 2>(1);
+  const [fullHistory, setFullHistory] = useState(false);
+  const [manualRefreshKey, setManualRefreshKey] = useState(0);
   const [showMA, setShowMA] = useState<{ ma5: boolean; ma20: boolean; ma60: boolean; ma250: boolean }>({
     ma5: true,
     ma20: true,
@@ -430,6 +446,12 @@ export function ChartTerminalTab({
   const [dividends, setDividends] = useState<StockDividendRow[]>([]);
   const [valHistory, setValHistory] = useState<ValuationPoint[]>([]);
   const [navInfo, setNavInfo] = useState<EtfNavInfo | null>(null);
+  const [intelTab, setIntelTab] = useState<'reports' | 'notices' | 'news'>('reports');
+  const [reports, setReports] = useState<StockReportItem[]>([]);
+  const [notices, setNotices] = useState<StockNoticeItem[]>([]);
+  const [stockNews, setStockNews] = useState<StockNewsItem[]>([]);
+  const [loadingIntel, setLoadingIntel] = useState(false);
+  const prevIntelCodeRef = useRef<string>('');
   const [costDraft, setCostDraft] = useState('');
   const [loadingChart, setLoadingChart] = useState(true);
   const [loadingAnalysis, setLoadingAnalysis] = useState(true);
@@ -568,12 +590,61 @@ export function ChartTerminalTab({
     };
   }, [target.secid, target.code, target.exch, target.isEtf, refreshTick]);
 
+  // Reset fullHistory mode whenever switching symbol or dropping into intraday/minute timeframe
+  useEffect(() => {
+    setFullHistory(false);
+  }, [target.secid]);
+
+  useEffect(() => {
+    if (timeframe !== '101' && timeframe !== '102' && timeframe !== '103') {
+      setFullHistory(false);
+    }
+  }, [timeframe]);
+
+  // Parallel non-blocking stock intelligence fetch (reports / notices / news)
+  useEffect(() => {
+    if (target.isEtf) {
+      prevIntelCodeRef.current = '';
+      setReports([]);
+      setNotices([]);
+      setStockNews([]);
+      setLoadingIntel(false);
+      return;
+    }
+    let alive = true;
+    const isNewSymbol = prevIntelCodeRef.current !== target.code;
+    if (isNewSymbol) {
+      prevIntelCodeRef.current = target.code;
+      setReports([]);
+      setNotices([]);
+      setStockNews([]);
+      setLoadingIntel(true);
+    }
+    Promise.all([
+      fetchStockReports(target.code).catch(() => [] as StockReportItem[]),
+      fetchStockNotices(target.code).catch(() => [] as StockNoticeItem[]),
+      fetchStockNews(target.code).catch(() => [] as StockNewsItem[]),
+    ]).then(([repRows, notRows, newsRows]) => {
+      if (!alive) return;
+      setReports(repRows);
+      setNotices(notRows);
+      setStockNews(newsRows);
+      setLoadingIntel(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [target.code, target.isEtf, refreshTick]);
+
   // Fetch active chart timeframe series
+  const effectiveRefreshTick = fullHistory ? 0 : refreshTick;
   useEffect(() => {
     let alive = true;
     setLoadingChart(true);
     setChartErr(null);
     setHoverInfo(null);
+
+    const isDailyPlus = timeframe === '101' || timeframe === '102' || timeframe === '103';
 
     if (timeframe === 'intraday') {
       fetchIntradayTrends(target.secid)
@@ -586,6 +657,19 @@ export function ChartTerminalTab({
         .catch((e: unknown) => {
           if (!alive) return;
           setChartErr(e instanceof Error ? e.message : '分时数据读取失败');
+          setLoadingChart(false);
+        });
+    } else if (fullHistory && isDailyPlus) {
+      fetchFullKline(target.secid, Number(timeframe) as 101 | 102 | 103, fqt)
+        .then((res) => {
+          if (!alive) return;
+          setBars(res);
+          setIntraday(null);
+          setLoadingChart(false);
+        })
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setChartErr(e instanceof Error ? e.message : '全历史K线读取失败');
           setLoadingChart(false);
         });
     } else {
@@ -606,7 +690,7 @@ export function ChartTerminalTab({
     return () => {
       alive = false;
     };
-  }, [target.secid, timeframe, fqt, refreshTick]);
+  }, [target.secid, timeframe, fqt, fullHistory, manualRefreshKey, effectiveRefreshTick]);
 
   // Render TradingView lightweight-charts (main + optional MACD/RSI synced sub-pane)
   useEffect(() => {
@@ -870,8 +954,8 @@ export function ChartTerminalTab({
       });
     }
 
-    // Default visible zoom (recent ~120 bars for daily/intraday)
-    if (bars.length > 120 && timeframe !== 'intraday') {
+    // Default visible zoom: full listing span when fullHistory is on, else recent ~120 bars
+    if (bars.length > 120 && timeframe !== 'intraday' && !fullHistory) {
       chart.timeScale().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 3 });
     } else {
       chart.timeScale().fitContent();
@@ -889,7 +973,7 @@ export function ChartTerminalTab({
       chart.remove();
       if (subChart) subChart.remove();
     };
-  }, [bars, intraday, timeframe, darkMode, showMA, showBoll, showVol, subPane, quote?.decimals, target.isEtf]);
+  }, [bars, intraday, timeframe, darkMode, showMA, showBoll, showVol, subPane, quote?.decimals, target.isEtf, fullHistory]);
 
   // Derived analyses
   const curatedMatch = useMemo(
@@ -977,6 +1061,81 @@ export function ChartTerminalTab({
       decimals: dec,
     });
   }, [quote, costBasisNum, deepHealth, techDiag.sup60, techDiag.res60, dec]);
+
+  const isDailyPlus = timeframe === '101' || timeframe === '102' || timeframe === '103';
+  const barsSpanLabel = useMemo(() => {
+    if (!isDailyPlus || !bars.length) return '';
+    const first = String(bars[0].time).slice(0, 7);
+    const last = String(bars[bars.length - 1].time).slice(0, 7);
+    return `${first} ~ ${last} · ${bars.length}根`;
+  }, [isDailyPlus, bars]);
+
+  const reportSummary = useMemo(() => {
+    let buy = 0;
+    let overweight = 0;
+    let neutral = 0;
+    let reduce = 0;
+    let downgradeCnt = 0;
+    let upgradeCnt = 0;
+    const epsThis: number[] = [];
+    const peThis: number[] = [];
+    const epsNext: number[] = [];
+    const peNext: number[] = [];
+    for (const r of reports) {
+      const rating = r.emRatingName || r.sRatingName || '';
+      if (/买入|强推|强烈推荐/.test(rating)) buy += 1;
+      else if (/增持|推荐/.test(rating)) overweight += 1;
+      else if (/减持|卖出|回避/.test(rating)) reduce += 1;
+      else if (/中性|观望|持有/.test(rating)) neutral += 1;
+      if (r.ratingChange === '调低') downgradeCnt += 1;
+      if (r.ratingChange === '调高') upgradeCnt += 1;
+      if (r.predictThisYearEps !== null && Number.isFinite(r.predictThisYearEps)) epsThis.push(r.predictThisYearEps);
+      if (r.predictThisYearPe !== null && Number.isFinite(r.predictThisYearPe) && r.predictThisYearPe > 0 && r.predictThisYearPe < 500) {
+        peThis.push(r.predictThisYearPe);
+      }
+      if (r.predictNextYearEps !== null && Number.isFinite(r.predictNextYearEps)) epsNext.push(r.predictNextYearEps);
+      if (r.predictNextYearPe !== null && Number.isFinite(r.predictNextYearPe) && r.predictNextYearPe > 0 && r.predictNextYearPe < 500) {
+        peNext.push(r.predictNextYearPe);
+      }
+    }
+    const avg = (arr: number[]) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+    let plainVerdict = '暂无近期券商研报样本，可结合官方公告与财报自行跟踪。';
+    if (reports.length > 0) {
+      if (downgradeCnt > 0 || reduce > 0) {
+        plainVerdict = `近期出现 ${downgradeCnt + reduce} 份偏谨慎或下调评级报告，券商很少唱空，建议优先核查业绩预期是否转弱。`;
+      } else if (upgradeCnt > 0) {
+        plainVerdict = `券商报告以看多为主，且近期有 ${upgradeCnt} 份上调评级，重点验证盈利预测(EPS)是否持续抬升。`;
+      } else if (buy + overweight >= reports.length * 0.6) {
+        plainVerdict = '券商报告以看多为主，重在关注是否上调盈利预测，切忌只看“买入/增持”字眼。';
+      } else {
+        plainVerdict = '当前机构观点相对分化或偏中性，建议对照扣非利润增速与估值分位做独立判断。';
+      }
+    }
+    return {
+      total: reports.length,
+      buy,
+      overweight,
+      neutral,
+      reduce,
+      avgEpsThis: avg(epsThis),
+      avgPeThis: avg(peThis),
+      avgEpsNext: avg(epsNext),
+      avgPeNext: avg(peNext),
+      plainVerdict,
+    };
+  }, [reports]);
+
+  const noticeSummary = useMemo(() => {
+    let good = 0;
+    let warn = 0;
+    let neutral = 0;
+    for (const n of notices) {
+      if (n.sentiment === 'good') good += 1;
+      else if (n.sentiment === 'warn') warn += 1;
+      else neutral += 1;
+    }
+    return { good, warn, neutral };
+  }, [notices]);
 
   const isWatched = watchlist.some((w) => w.secid === target.secid);
   const displayName = quote?.name || target.name;
@@ -1161,7 +1320,14 @@ export function ChartTerminalTab({
               >
                 {autoRefresh ? '15s刷新开' : '自动刷新'}
               </button>
-              <button type="button" className="btn-soft" onClick={() => setRefreshTick((v) => v + 1)}>
+              <button
+                type="button"
+                className="btn-soft"
+                onClick={() => {
+                  setRefreshTick((v) => v + 1);
+                  if (fullHistory) setManualRefreshKey((v) => v + 1);
+                }}
+              >
                 刷新
               </button>
               <button
@@ -1248,6 +1414,24 @@ export function ChartTerminalTab({
                     {sp === 'none' ? '关副图' : sp.toUpperCase()}
                   </button>
                 ))}
+                {isDailyPlus && (
+                  <>
+                    <span className="tool-sep" />
+                    <button
+                      type="button"
+                      className={`ind-btn full-history-btn ${fullHistory ? 'active' : ''}`}
+                      onClick={() => setFullHistory((v) => !v)}
+                      title="拉取该标的上市至今全部历史 K 线（早期前复权价可能为负值）"
+                    >
+                      {fullHistory ? '全历史已开' : '全部历史'}
+                    </button>
+                    {barsSpanLabel && (
+                      <span className="kline-span-badge mono" title="当前图表实际加载的 K 线跨度与根数">
+                        {barsSpanLabel}
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1268,7 +1452,11 @@ export function ChartTerminalTab({
 
           {/* Chart Canvases */}
           <div className="chart-canvas-shell">
-            {loadingChart && <div className="chart-overlay muted-sm mono">正在加载实时 K 线…</div>}
+            {loadingChart && (
+              <div className="chart-overlay muted-sm mono">
+                {fullHistory ? '正在拉取上市至今全部历史 K 线…' : '正在加载实时 K 线…'}
+              </div>
+            )}
             {chartErr && !loadingChart && <div className="chart-overlay chart-err">{chartErr}</div>}
             <div ref={mainChartEl} className="chart-canvas-wrap" />
             {timeframe !== 'intraday' && subPane !== 'none' && (
@@ -1916,6 +2104,210 @@ export function ChartTerminalTab({
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            {/* Tonghuashun-Style Realtime Reports / Notices / News Center */}
+            <div className="sheet-section intel-center-section">
+              <div className="sheet-sec-head intel-head-row">
+                <div>
+                  <h3>同花顺实时资讯与研报中心</h3>
+                  <span className="muted-sm">
+                    机构研报一致预期 · 官方公告白话排雷 · 实时资讯（随刷新同步更新，点击卡片新窗口查看原文）
+                  </span>
+                </div>
+                <div className="intel-tab-group" role="tablist" aria-label="资讯与研报分页">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={intelTab === 'reports'}
+                    className={`intel-tab-btn ${intelTab === 'reports' ? 'active' : ''}`}
+                    onClick={() => setIntelTab('reports')}
+                  >
+                    券商研报与一致预期 <span className="intel-tab-count mono">{reports.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={intelTab === 'notices'}
+                    className={`intel-tab-btn ${intelTab === 'notices' ? 'active' : ''}`}
+                    onClick={() => setIntelTab('notices')}
+                  >
+                    官方公告（白话排雷） <span className="intel-tab-count mono">{notices.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={intelTab === 'news'}
+                    className={`intel-tab-btn ${intelTab === 'news' ? 'active' : ''}`}
+                    onClick={() => setIntelTab('news')}
+                  >
+                    个股实时资讯 <span className="intel-tab-count mono">{stockNews.length}</span>
+                  </button>
+                </div>
+              </div>
+
+              {loadingIntel ? (
+                <div className="intel-empty muted-sm mono">正在同步券商研报、官方公告与实时资讯…</div>
+              ) : intelTab === 'reports' ? (
+                <>
+                  <div className="intel-consensus-box">
+                    <div className="intel-rating-dist">
+                      <span className="intel-rating-chip is-buy mono">买入 <strong>{reportSummary.buy}</strong></span>
+                      <span className="intel-rating-chip is-over mono">增持 <strong>{reportSummary.overweight}</strong></span>
+                      <span className="intel-rating-chip is-neu mono">中性 <strong>{reportSummary.neutral}</strong></span>
+                      <span className="intel-rating-chip is-red mono">减持 <strong>{reportSummary.reduce}</strong></span>
+                    </div>
+                    <div className="intel-eps-grid mono">
+                      <div className="intel-eps-cell">
+                        <span>一致预期今年 EPS / PE</span>
+                        <strong>
+                          {reportSummary.avgEpsThis !== null ? `¥${reportSummary.avgEpsThis.toFixed(2)}` : '—'}
+                          {' / '}
+                          {reportSummary.avgPeThis !== null ? `${reportSummary.avgPeThis.toFixed(1)}x` : '—'}
+                        </strong>
+                      </div>
+                      <div className="intel-eps-cell">
+                        <span>一致预期明年 EPS / PE</span>
+                        <strong>
+                          {reportSummary.avgEpsNext !== null ? `¥${reportSummary.avgEpsNext.toFixed(2)}` : '—'}
+                          {' / '}
+                          {reportSummary.avgPeNext !== null ? `${reportSummary.avgPeNext.toFixed(1)}x` : '—'}
+                        </strong>
+                      </div>
+                    </div>
+                    <p className="intel-plain-note">
+                      <strong>大白话提醒：</strong>{reportSummary.plainVerdict}
+                    </p>
+                  </div>
+
+                  {reports.length === 0 ? (
+                    <div className="intel-empty muted-sm">近 1 年暂未查到公开券商研报记录。</div>
+                  ) : (
+                    <div className="intel-list">
+                      {reports.map((r, idx) => {
+                        const ratingLabel = r.emRatingName || r.sRatingName || '未评级';
+                        const rTone = /买入|强推|强烈推荐/.test(ratingLabel)
+                          ? 'tone-buy'
+                          : /增持|推荐/.test(ratingLabel)
+                          ? 'tone-over'
+                          : /减持|卖出|回避/.test(ratingLabel)
+                          ? 'tone-red'
+                          : 'tone-neu';
+                        const cTone =
+                          r.ratingChange === '调高'
+                            ? 'tone-up'
+                            : r.ratingChange === '调低'
+                            ? 'tone-down'
+                            : r.ratingChange === '首次'
+                            ? 'tone-new'
+                            : 'tone-keep';
+                        return (
+                          <a
+                            key={`${r.infoCode || r.title}-${idx}`}
+                            className="intel-report-card"
+                            href={r.url || undefined}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <div className="intel-report-top">
+                              <strong className="intel-report-title">{r.title}</strong>
+                              <div className="intel-report-badges">
+                                <span className={`intel-rating-tag ${rTone}`}>{ratingLabel}</span>
+                                {r.ratingChange && (
+                                  <span className={`intel-chg-tag ${cTone}`}>{r.ratingChange}</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="intel-report-meta mono">
+                              <span>{r.orgSName || '研究机构'}</span>
+                              {r.researcher && <span>研究员：{r.researcher}</span>}
+                              <span>{r.publishDate}</span>
+                            </div>
+                            {(r.predictThisYearEps !== null || r.predictNextYearEps !== null || r.predictThisYearPe !== null || r.predictNextYearPe !== null) && (
+                              <div className="intel-report-preds mono">
+                                <span>
+                                  今年预测 EPS {r.predictThisYearEps !== null ? r.predictThisYearEps.toFixed(2) : '—'}
+                                  {' · '}PE {r.predictThisYearPe !== null && r.predictThisYearPe > 0 ? r.predictThisYearPe.toFixed(1) : '—'}
+                                </span>
+                                <span>
+                                  明年预测 EPS {r.predictNextYearEps !== null ? r.predictNextYearEps.toFixed(2) : '—'}
+                                  {' · '}PE {r.predictNextYearPe !== null && r.predictNextYearPe > 0 ? r.predictNextYearPe.toFixed(1) : '—'}
+                                </span>
+                              </div>
+                            )}
+                            <p className="intel-report-hint">{r.plainHint}</p>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : intelTab === 'notices' ? (
+                <>
+                  {notices.length > 0 && (
+                    <div className="intel-notice-summary mono">
+                      <span className="intel-sent-tag tone-good">偏利好 {noticeSummary.good}</span>
+                      <span className="intel-sent-tag tone-neutral">中性 {noticeSummary.neutral}</span>
+                      <span className="intel-sent-tag tone-warn">留意排雷 {noticeSummary.warn}</span>
+                    </div>
+                  )}
+                  {notices.length === 0 ? (
+                    <div className="intel-empty muted-sm">暂未获取到近期官方公告。</div>
+                  ) : (
+                    <div className="intel-list">
+                      {notices.map((n) => {
+                        const sLabel =
+                          n.sentiment === 'good' ? '偏利好' : n.sentiment === 'warn' ? '留意排雷' : '中性';
+                        return (
+                          <a
+                            key={n.artCode}
+                            className={`intel-notice-card tone-${n.sentiment}`}
+                            href={n.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <div className="intel-notice-top">
+                              <div className="intel-notice-badges">
+                                <span className={`intel-sent-tag tone-${n.sentiment}`}>{sLabel}</span>
+                                <span className="intel-notice-col">{n.plainTag}</span>
+                              </div>
+                              <span className="intel-notice-meta mono">
+                                {n.columnName ? `${n.columnName} · ` : ''}{n.noticeDate}
+                              </span>
+                            </div>
+                            <strong className="intel-notice-title">{n.title}</strong>
+                            <p className="intel-notice-explain">{n.plainExplain}</p>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : stockNews.length === 0 ? (
+                <div className="intel-empty muted-sm">暂未获取到个股实时资讯。</div>
+              ) : (
+                <div className="intel-list">
+                  {stockNews.map((item, idx) => (
+                    <a
+                      key={`${item.url}-${idx}`}
+                      className="intel-news-card"
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <div className="intel-news-top">
+                        <strong className="intel-news-title">{item.title}</strong>
+                        <span className="intel-ext-link">原文 ↗</span>
+                      </div>
+                      <div className="intel-news-meta mono">
+                        <span>{item.mediaName}</span>
+                        <span>{item.date}</span>
+                      </div>
+                      {item.summary && <p className="intel-news-summary">{item.summary}</p>}
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : null}

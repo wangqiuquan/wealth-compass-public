@@ -1,4 +1,12 @@
-import type { StockCashflowRow, StockDividendRow, StockFinancial, WatchItem } from '../types';
+import type {
+  StockCashflowRow,
+  StockDividendRow,
+  StockFinancial,
+  StockNewsItem,
+  StockNoticeItem,
+  StockReportItem,
+  WatchItem,
+} from '../types';
 
 export interface SearchCandidate extends WatchItem {
   typeLabel: string;
@@ -564,6 +572,7 @@ async function fetchKlineViaEastMoney(
   klt: number,
   fqt: 0 | 1 | 2,
   limit: number,
+  allowNonPositivePrice = false,
 ): Promise<KlineBar[]> {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=${klt}&fqt=${fqt}&end=20500101&lmt=${limit}`;
   const resp = await fetchJsonWithFallback<{ data?: { klines?: string[] } }>(url, 'cb');
@@ -585,7 +594,7 @@ async function fetchKlineViaEastMoney(
     const volume = Number(p[5]) || 0;
     const amount = Number(p[6]) || 0;
     const pctChg = (Number(p[8]) || 0) / 100;
-    if (!Number.isFinite(close) || close <= 0) continue;
+    if (!Number.isFinite(close) || (!allowNonPositivePrice && close <= 0)) continue;
     seen.add(t);
     bars.push({
       time: t,
@@ -613,6 +622,176 @@ export async function fetchKline(
     return await fetchKlineViaTencent(secid, klt, fqt, limit);
   } catch {
     return fetchKlineViaEastMoney(secid, klt, fqt, limit);
+  }
+}
+
+function fmtDateISO(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function addDays(d: Date, days: number): Date {
+  const copy = new Date(d.getTime());
+  copy.setDate(copy.getDate() + days);
+  return copy;
+}
+
+async function fetchTencentFqklineSegment(
+  sym: string,
+  period: 'day' | 'week' | 'month',
+  start: string,
+  end: string,
+  adj: '' | 'qfq' | 'hfq',
+): Promise<KlineBar[]> {
+  const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sym},${period},${start},${end},640,${adj}`;
+  const payload = await fetchJsonWithTimeout<{ data?: Record<string, Record<string, unknown>> }>(url, 9000);
+  const bucket = payload?.data?.[sym] || {};
+  const rows =
+    ((adj ? bucket[`${adj}${period}`] : undefined) as unknown[][] | undefined) ||
+    (bucket[period] as unknown[][] | undefined) ||
+    [];
+  const bars: KlineBar[] = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const d = String(row[0] || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    const open = Number(row[1]);
+    const close = Number(row[2]);
+    const high = Number(row[3]);
+    const low = Number(row[4]);
+    const volume = Number(row[5]) || 0;
+    // Allow negative early qfq prices for high-dividend blue chips
+    if (!Number.isFinite(close)) continue;
+    bars.push({
+      time: d,
+      label: d,
+      open: Number.isFinite(open) ? open : close,
+      high: Number.isFinite(high) ? high : close,
+      low: Number.isFinite(low) ? low : close,
+      close,
+      volume,
+      amount: Math.max(0, volume * Math.abs(close) * 100),
+      pctChg: 0,
+    });
+  }
+  return bars;
+}
+
+function mergeAndSortFullBars(chunks: KlineBar[][]): KlineBar[] {
+  const byDate = new Map<string, KlineBar>();
+  for (const list of chunks) {
+    for (const bar of list) {
+      byDate.set(String(bar.time), bar);
+    }
+  }
+  const merged = Array.from(byDate.values()).sort((a, b) =>
+    a.time < b.time ? -1 : a.time > b.time ? 1 : 0,
+  );
+  let prevClose: number | null = null;
+  for (const bar of merged) {
+    if (prevClose !== null && Math.abs(prevClose) > 1e-6) {
+      bar.pctChg = (bar.close - prevClose) / Math.abs(prevClose);
+    } else {
+      bar.pctChg = 0;
+    }
+    prevClose = bar.close;
+  }
+  return merged;
+}
+
+/**
+ * Fetch full A-share / ETF historical K-line from 1991-01-01 to today.
+ * - Day (101): segmented every ~2.4 years, newest-to-oldest, up to 4 concurrent, stops early on consecutive empty windows.
+ * - Week (102): 3 segments (~10-12 years each).
+ * - Month (103): single request (640 bars covers 53+ years).
+ * Preserves negative early qfq prices on high-dividend blue chips.
+ */
+export async function fetchFullKline(
+  secid: string,
+  klt: 101 | 102 | 103,
+  fqt: 0 | 1 | 2,
+): Promise<KlineBar[]> {
+  const sym = secidToTencentSym(secid);
+  const adj: '' | 'qfq' | 'hfq' = fqt === 1 ? 'qfq' : fqt === 2 ? 'hfq' : '';
+  const origin = new Date(1991, 0, 1);
+  const today = new Date();
+  const todayStr = fmtDateISO(today);
+
+  try {
+    let chunks: KlineBar[][] = [];
+
+    if (klt === 103) {
+      chunks = [await fetchTencentFqklineSegment(sym, 'month', '1991-01-01', todayStr, adj)];
+    } else if (klt === 102) {
+      // Split 1991-01-01..today into 3 segments (~12 years each, ~600 weeks <= 640 cap)
+      const totalDays = Math.max(3, Math.ceil((today.getTime() - origin.getTime()) / 86400000));
+      const span = Math.ceil(totalDays / 3);
+      const segs: [string, string][] = [];
+      let cur = new Date(origin.getTime());
+      for (let i = 0; i < 3; i++) {
+        const endD = i === 2 ? today : addDays(cur, span);
+        const clampedEnd = endD.getTime() > today.getTime() ? today : endD;
+        segs.push([fmtDateISO(cur), fmtDateISO(clampedEnd)]);
+        cur = addDays(clampedEnd, 1);
+        if (cur.getTime() > today.getTime()) break;
+      }
+      const results = await Promise.allSettled(
+        segs.map(([s, e]) => fetchTencentFqklineSegment(sym, 'week', s, e, adj)),
+      );
+      chunks = results
+        .filter((r): r is PromiseFulfilledResult<KlineBar[]> => r.status === 'fulfilled')
+        .map((r) => r.value);
+    } else {
+      // Daily bars: 2.4-year (~876 day) segments from newest backwards, max 4 concurrent
+      const segDays = 876;
+      const segsDesc: [string, string][] = [];
+      let endCursor = new Date(today.getTime());
+      while (endCursor.getTime() >= origin.getTime()) {
+        const startCursor = addDays(endCursor, -segDays);
+        const clampedStart = startCursor.getTime() < origin.getTime() ? origin : startCursor;
+        segsDesc.push([fmtDateISO(clampedStart), fmtDateISO(endCursor)]);
+        endCursor = addDays(clampedStart, -1);
+      }
+
+      let consecutiveEmpty = 0;
+      const batchSize = 4;
+      for (let i = 0; i < segsDesc.length; i += batchSize) {
+        const batch = segsDesc.slice(i, i + batchSize);
+        const results = await Promise.allSettled(
+          batch.map(([s, e]) => fetchTencentFqklineSegment(sym, 'day', s, e, adj)),
+        );
+        let sawError = false;
+        let stopEarly = false;
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            if (r.value.length > 0) {
+              chunks.push(r.value);
+              consecutiveEmpty = 0;
+            } else {
+              consecutiveEmpty += 1;
+              if (consecutiveEmpty >= 2 && chunks.length > 0) {
+                stopEarly = true;
+              }
+            }
+          } else {
+            sawError = true;
+          }
+        }
+        // Only stop early if we have already collected valid bars and hit consecutive empty windows
+        if (stopEarly || (!sawError && consecutiveEmpty >= 2 && chunks.length > 0)) {
+          break;
+        }
+        // If an early batch returned all empty and no error (e.g. brand-new listing), stop after 2 consecutive empties
+        if (!sawError && consecutiveEmpty >= 2 && i >= batchSize) {
+          break;
+        }
+      }
+    }
+
+    const merged = mergeAndSortFullBars(chunks);
+    if (!merged.length) throw new Error('腾讯全历史K线为空');
+    return merged;
+  } catch {
+    return fetchKlineViaEastMoney(secid, klt, fqt, 8000, true);
   }
 }
 
@@ -929,6 +1108,292 @@ export async function fetchZzshareValuationHistory(
     const last = parsed[parsed.length - 1];
     if (last && out[out.length - 1]?.d !== last.d) {
       out.push(last);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/* ==========================================================================
+   6. Three-in-One Stock Intelligence: Reports / Notices / News
+   ========================================================================== */
+
+function stripHtmlAndDecode(raw: unknown): string {
+  const s = String(raw || '');
+  if (!s) return '';
+  return s
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mapRatingChange(raw: unknown, curr: string, last: string): string {
+  const code = String(raw ?? '').trim();
+  if (code === '0') return '调高';
+  if (code === '1') return '调低';
+  if (code === '2') return '首次';
+  if (code === '3') return '维持';
+  if (code === '4') return '';
+  if (curr && last && curr !== last) return `${last}→${curr}`;
+  if (/调高|上调|调低|下调|首次|维持/.test(code)) return code;
+  return '';
+}
+
+function buildReportPlainHint(rating: string, change: string): string {
+  if (change === '调低' || /减持|卖出|中性|回避/.test(rating)) {
+    return '券商很少给出偏谨慎或下调评级，出现时往往意味基本面预期转弱，值得重点核查业绩变化。';
+  }
+  if (change === '调高') {
+    return '评级上调代表分析师预期边际改善，建议结合今明两年盈利预测(EPS)增速交叉验证，别只看标题。';
+  }
+  if (change === '首次') {
+    return '券商首次覆盖通常说明机构关注度提升，重点看它给出的商业模式逻辑与估值假设是否保守。';
+  }
+  return '买入/增持是券商常态，重点看盈利预测(EPS/PE)是否持续上调或下调，而非评级字眼本身。';
+}
+
+export async function fetchStockReports(code: string): Promise<StockReportItem[]> {
+  const cleanCode = code.trim();
+  if (!cleanCode) return [];
+  const today = new Date();
+  const oneYearAgo = new Date(today.getFullYear() - 1, today.getMonth(), today.getDate());
+  const url =
+    `https://reportapi.eastmoney.com/report/list?industryCode=*&pageSize=12&industry=*&rating=&ratingChange=` +
+    `&beginTime=${fmtDateISO(oneYearAgo)}&endTime=${fmtDateISO(today)}&pageNo=1&fields=&qType=0&orgCode=` +
+    `&code=${encodeURIComponent(cleanCode)}&rcode=&_=1`;
+  try {
+    interface ReportResp {
+      data?: Record<string, unknown>[];
+    }
+    const resp = await fetchJsonWithTimeout<ReportResp>(url, 8000);
+    const rows = Array.isArray(resp?.data) ? resp.data : [];
+    const out: StockReportItem[] = [];
+    for (const r of rows) {
+      const title = String(r.title || '').trim();
+      const infoCode = String(r.infoCode || '').trim();
+      if (!title && !infoCode) continue;
+      const encodeUrl = String(r.encodeUrl || '').trim();
+      const emRatingName = String(r.emRatingName || '').trim();
+      const sRatingName = String(r.sRatingName || '').trim();
+      const lastEmRatingName = String(r.lastEmRatingName || '').trim();
+      const ratingChange = mapRatingChange(r.ratingChange, emRatingName, lastEmRatingName);
+      const reportUrl = encodeUrl
+        ? `https://data.eastmoney.com/report/zw_stock.jshtml?encodeUrl=${encodeURIComponent(encodeUrl)}`
+        : infoCode
+          ? `https://data.eastmoney.com/report/info/${encodeURIComponent(infoCode)}.html`
+          : '';
+      out.push({
+        title,
+        orgSName: String(r.orgSName || r.orgName || '').trim(),
+        researcher: String(r.researcher || '').trim(),
+        publishDate: String(r.publishDate || '').slice(0, 10),
+        emRatingName,
+        sRatingName,
+        ratingChange,
+        predictThisYearEps: safeNum(r.predictThisYearEps),
+        predictThisYearPe: safeNum(r.predictThisYearPe),
+        predictNextYearEps: safeNum(r.predictNextYearEps),
+        predictNextYearPe: safeNum(r.predictNextYearPe),
+        url: reportUrl,
+        infoCode,
+        plainHint: buildReportPlainHint(emRatingName || sRatingName, ratingChange),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function classifyStockNotice(title: string, columnName: string): {
+  sentiment: 'good' | 'neutral' | 'warn';
+  plainTag: string;
+  plainExplain: string;
+} {
+  const hay = `${title} ${columnName}`;
+
+  if (/减持/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '股东减持',
+      plainExplain: '重要股东计划或正在卖出股份，短期可能带来筹码抛压，需看减持比例与原因。',
+    };
+  }
+  if (/质押|冻结/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '股权质押',
+      plainExplain: '大股东将股票抵押借款或股份受限，若比例偏高，下跌时可能触发补仓或平仓风险。',
+    };
+  }
+  if (/问询|监管函|警示函|立案|处罚|关注函/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '监管问询',
+      plainExplain: '交易所或监管机构发函核查信息披露或合规问题，务必细看公司回复是否自洽。',
+    };
+  }
+  if (/诉讼|仲裁/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '诉讼风险',
+      plainExplain: '涉及法律纠纷，需评估涉案金额相对公司净利润与净资产的比例及潜在计提。',
+    };
+  }
+  if (/预亏|亏损|下修|下滑|减值/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '业绩承压',
+      plainExplain: '公司提示利润亏损、下修或资产减值风险，需判断是短期周期扰动还是竞争力下滑。',
+    };
+  }
+  if (/担保/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '对外担保',
+      plainExplain: '公司为他人或子公司债务背书，关注担保总额占净资产比例及被担保方偿债能力。',
+    };
+  }
+  if (/风险提示|异常波动|退市|ST/.test(hay)) {
+    return {
+      sentiment: 'warn',
+      plainTag: '风险提示',
+      plainExplain: '公司发布股价波动或经营风险说明，提醒投资者勿盲目追高或忽略基本面变化。',
+    };
+  }
+
+  if (/回购|注销/.test(hay)) {
+    return {
+      sentiment: 'good',
+      plainTag: '回购注销',
+      plainExplain: '公司用真金白银买回自家股票（注销式更佳），通常说明管理层认为当前估值具吸引力。',
+    };
+  }
+  if (/分红|派现|权益分派|分配方案|派发|现金红利/.test(hay)) {
+    return {
+      sentiment: 'good',
+      plainTag: '分红派现',
+      plainExplain: '公司向股东派发现金红利，真金白银回报股东，关注股权登记日与股息率持续性。',
+    };
+  }
+  if (/预增|扭亏|大幅增长|业绩快报/.test(hay)) {
+    return {
+      sentiment: 'good',
+      plainTag: '业绩预喜',
+      plainExplain: '预计利润同比明显改善或好于悲观预期，仍需对照扣非净利润确认是否为真实主业增长。',
+    };
+  }
+  if (/增持/.test(hay)) {
+    return {
+      sentiment: 'good',
+      plainTag: '股东增持',
+      plainExplain: '大股东或高管掏钱买自家股票，属于积极信号，重点看实际增持金额与执行进度。',
+    };
+  }
+
+  if (/年度报告|半年度报告|季度报告|一季报|三季报|年报|半年报|定期报告/.test(hay)) {
+    return {
+      sentiment: 'neutral',
+      plainTag: '定期报告',
+      plainExplain: '公司按期披露营收、利润、现金流等经营成绩单，建议重点关注扣非利润与自由现金流。',
+    };
+  }
+  if (/董事会|监事会|股东大会|决议/.test(hay)) {
+    return {
+      sentiment: 'neutral',
+      plainTag: '治理决议',
+      plainExplain: '例行公司治理与表决程序文件，可快速扫视议案标题确认是否涉及分红、激励或重大投资。',
+    };
+  }
+  return {
+    sentiment: 'neutral',
+    plainTag: columnName ? columnName.slice(0, 6) : '常规公告',
+    plainExplain: '公司日常合规信息披露，一般不直接改变长期价值，如有重大事项建议点击原文核对。',
+  };
+}
+
+export async function fetchStockNotices(code: string): Promise<StockNoticeItem[]> {
+  const cleanCode = code.trim();
+  if (!cleanCode) return [];
+  const url =
+    `https://np-anotice-stock.eastmoney.com/api/security/ann?sr=-1&page_size=15&page_index=1` +
+    `&ann_type=A&client_source=web&stock_list=${encodeURIComponent(cleanCode)}&f_node=0&s_node=0`;
+  try {
+    interface NoticeResp {
+      data?: { list?: Record<string, unknown>[] };
+    }
+    const resp = await fetchJsonWithTimeout<NoticeResp>(url, 8000);
+    const rows = Array.isArray(resp?.data?.list) ? resp.data.list : [];
+    const out: StockNoticeItem[] = [];
+    for (const r of rows) {
+      const artCode = String(r.art_code || '').trim();
+      const title = String(r.title || r.title_ch || '').trim();
+      if (!artCode || !title) continue;
+      const cols = Array.isArray(r.columns) ? (r.columns as Record<string, unknown>[]) : [];
+      const columnName = String(cols[0]?.column_name || '').trim();
+      const cls = classifyStockNotice(title, columnName);
+      out.push({
+        artCode,
+        title,
+        noticeDate: String(r.notice_date || r.display_time || '').slice(0, 10),
+        columnName,
+        url: `https://data.eastmoney.com/notices/detail/${encodeURIComponent(cleanCode)}/${encodeURIComponent(artCode)}.html`,
+        ...cls,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchStockNews(code: string): Promise<StockNewsItem[]> {
+  const cleanCode = code.trim();
+  if (!cleanCode) return [];
+  const paramObj = {
+    uid: '',
+    keyword: cleanCode,
+    type: ['cmsArticleWebOld'],
+    client: 'web',
+    clientType: 'web',
+    clientVersion: 'curr',
+    param: {
+      cmsArticleWebOld: {
+        searchScope: 'default',
+        sort: 'default',
+        pageIndex: 1,
+        pageSize: 12,
+        preTag: '',
+        postTag: '',
+      },
+    },
+  };
+  const url = `https://search-api-web.eastmoney.com/search/jsonp?param=${encodeURIComponent(JSON.stringify(paramObj))}`;
+  try {
+    interface NewsResp {
+      result?: { cmsArticleWebOld?: Record<string, unknown>[] };
+    }
+    const resp = await jsonpRequest<NewsResp>(url, 'cb', 8000);
+    const rows = Array.isArray(resp?.result?.cmsArticleWebOld) ? resp.result.cmsArticleWebOld : [];
+    const out: StockNewsItem[] = [];
+    for (const r of rows) {
+      const title = stripHtmlAndDecode(r.title);
+      const itemUrl = String(r.url || '').trim();
+      if (!title || !itemUrl) continue;
+      out.push({
+        title,
+        date: String(r.date || '').trim(),
+        mediaName: stripHtmlAndDecode(r.mediaName) || '东方财富',
+        url: itemUrl,
+        summary: stripHtmlAndDecode(r.content),
+      });
     }
     return out;
   } catch {

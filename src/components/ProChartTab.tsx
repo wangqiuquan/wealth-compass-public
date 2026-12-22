@@ -13,6 +13,7 @@ import type { GlobalSnapshot, MasterStylePref, SavedDrawing, SmcPrefs, StockCash
 import { chgClass, fmtPct } from '../format';
 import {
   fetchEtfNavEstimate,
+  fetchFullKline,
   fetchKline,
   fetchLiveQuote,
   fetchStockCashflow,
@@ -71,6 +72,65 @@ interface PaneState {
   fqt: 0 | 1 | 2;
   mainInds: string[];
   subInds: string[];
+  fullHistory?: boolean;
+}
+
+interface BarsMeta {
+  first: string;
+  last: string;
+  count: number;
+  isFull: boolean;
+}
+
+interface ReplayTrade {
+  idx: number;
+  date: string;
+  side: 'buy' | 'sell';
+  price: number;
+  shares: number;
+  amount: number;
+  fee: number;
+  pnl?: number;
+}
+
+interface ReplaySimState {
+  cash: number;
+  shares: number;
+  avgCost: number;
+  benchStartPrice: number | null;
+  benchStartIdx: number;
+  peakEquity: number;
+  maxDrawdown: number;
+  rounds: number;
+  wins: number;
+  trades: ReplayTrade[];
+}
+
+const REPLAY_INIT_CASH = 100000;
+const REPLAY_FEE_RATE = 0.0003;
+
+function makeEmptySim(startIdx: number, startPrice: number | null): ReplaySimState {
+  const validStart = startPrice !== null && Number.isFinite(startPrice) && startPrice > 0 ? startPrice : null;
+  return {
+    cash: REPLAY_INIT_CASH,
+    shares: 0,
+    avgCost: 0,
+    benchStartPrice: validStart,
+    benchStartIdx: startIdx,
+    peakEquity: REPLAY_INIT_CASH,
+    maxDrawdown: 0,
+    rounds: 0,
+    wins: 0,
+    trades: [],
+  };
+}
+
+function isDailyOrAbove(tf: ProTf): tf is '101' | '102' | '103' {
+  return tf === '101' || tf === '102' || tf === '103';
+}
+
+function fmtMoney(v: number): string {
+  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 const PRO_TFS: { key: ProTf; label: string; period: Period; limit: number }[] = [
@@ -383,12 +443,21 @@ interface PaneProps {
   activeDrawTool: string;
   drawResetSignal: number;
   refreshTick: number;
+  fullRefreshKey: number;
   savedDrawings: SavedDrawing[];
   costPrice: number | null;
+  replayActive?: boolean;
+  replayData?: KLineData[] | null;
+  replayIdx?: number;
+  replayResetSeq?: number;
+  replayBlindMask?: boolean;
+  replayDecimals?: number;
+  replayBarInfo?: { close: number; pct: number; label: string } | null;
   onFocus: () => void;
   onChangeTf: (tf: ProTf) => void;
   onQuoteUpdate: (paneId: string, q: LiveQuote | null) => void;
   onSmcUpdate: (paneId: string, smc: SmcOutput | null) => void;
+  onBarsMetaUpdate: (paneId: string, meta: BarsMeta | null) => void;
   onDrawToolUsed: () => void;
   onPersistDrawings: (secid: string, list: SavedDrawing[]) => void;
 }
@@ -401,12 +470,21 @@ function ProChartPane({
   activeDrawTool,
   drawResetSignal,
   refreshTick,
+  fullRefreshKey,
   savedDrawings,
   costPrice,
+  replayActive = false,
+  replayData = null,
+  replayIdx = 0,
+  replayResetSeq = 0,
+  replayBlindMask = false,
+  replayDecimals,
+  replayBarInfo = null,
   onFocus,
   onChangeTf,
   onQuoteUpdate,
   onSmcUpdate,
+  onBarsMetaUpdate,
   onDrawToolUsed,
   onPersistDrawings,
 }: PaneProps) {
@@ -417,13 +495,18 @@ function ProChartPane({
   const darkRef = useRef(dark);
   const costRef = useRef(costPrice);
   const decRef = useRef(pane.target.isEtf ? 3 : 2);
+  const defaultFormatDateRef = useRef<ReturnType<Chart['getFormatter']>['formatDate'] | null>(null);
+  const replayPushRef = useRef<((data: KLineData) => void) | null>(null);
+  const prevReplayIdxRef = useRef<number>(-1);
+  const prevReplayResetRef = useRef<number>(-1);
   const [quote, setQuote] = useState<LiveQuote | null>(null);
+  const [barsMeta, setBarsMeta] = useState<BarsMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
   smcCfgRef.current = smcConfig;
   darkRef.current = dark;
-  costRef.current = costPrice;
+  costRef.current = replayActive ? null : costPrice;
 
   const pushSmcOverlay = useCallback((chart: Chart) => {
     const ext: SmcExtendData = {
@@ -454,6 +537,7 @@ function ProChartPane({
     });
     if (!chart) return;
     chartRef.current = chart;
+    defaultFormatDateRef.current = chart.getFormatter().formatDate;
 
     const ro = new ResizeObserver(() => {
       chart.resize();
@@ -464,8 +548,24 @@ function ProChartPane({
       ro.disconnect();
       dispose(el);
       chartRef.current = null;
+      replayPushRef.current = null;
     };
   }, []);
+
+  // Update date formatter when blind test mask toggles
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    if (replayActive && replayBlindMask) {
+      chart.setFormatter({
+        formatDate: ({ type }) => (type === 'xAxis' ? '盲测' : '日期已隐藏'),
+      });
+    } else if (defaultFormatDateRef.current) {
+      chart.setFormatter({
+        formatDate: defaultFormatDateRef.current,
+      });
+    }
+  }, [replayActive, replayBlindMask]);
 
   // Update theme dynamically
   useEffect(() => {
@@ -475,25 +575,44 @@ function ProChartPane({
     pushSmcOverlay(chart);
   }, [dark, pushSmcOverlay]);
 
-  // Load symbol / timeframe / fqt data into chart
+  // Load normal symbol / timeframe / fqt (or fullHistory) data into chart when NOT in replay mode
+  const effectiveRefreshTick = pane.fullHistory ? 0 : refreshTick;
   useEffect(() => {
+    if (replayActive) return;
     const chart = chartRef.current;
     if (!chart) return;
     let alive = true;
     const tfSpec = PRO_TFS.find((t) => t.key === pane.tf) || PRO_TFS[3];
+    const useFull = Boolean(pane.fullHistory && isDailyOrAbove(pane.tf));
+    replayPushRef.current = null;
+    prevReplayIdxRef.current = -1;
+    prevReplayResetRef.current = -1;
 
     setLoading(true);
     setErr(null);
 
     Promise.all([
       fetchLiveQuote(pane.target.secid, pane.target.isEtf),
-      fetchKline(pane.target.secid, Number(tfSpec.key), pane.fqt, tfSpec.limit),
+      useFull
+        ? fetchFullKline(pane.target.secid, Number(tfSpec.key) as 101 | 102 | 103, pane.fqt)
+        : fetchKline(pane.target.secid, Number(tfSpec.key), pane.fqt, tfSpec.limit),
     ])
       .then(([q, bars]) => {
         if (!alive || !chartRef.current) return;
         setQuote(q);
         decRef.current = q.decimals;
         onQuoteUpdate(pane.id, q);
+
+        const meta: BarsMeta | null = bars.length
+          ? {
+              first: String(bars[0].time).slice(0, 7),
+              last: String(bars[bars.length - 1].time).slice(0, 7),
+              count: bars.length,
+              isFull: useFull,
+            }
+          : null;
+        setBarsMeta(meta);
+        onBarsMetaUpdate(pane.id, meta);
 
         const kdata: KLineData[] = bars.map((b) => ({
           timestamp: klineBarToTimestamp(b),
@@ -578,7 +697,68 @@ function ProChartPane({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.target.secid, pane.tf, pane.fqt, refreshTick]);
+  }, [pane.target.secid, pane.tf, pane.fqt, pane.fullHistory, fullRefreshKey, effectiveRefreshTick, replayActive]);
+
+  // Bar Replay effect: strictly zero future data via slice + subscribeBar smooth append
+  useEffect(() => {
+    if (!replayActive || !replayData || !replayData.length) return;
+    const chart = chartRef.current;
+    if (!chart) return;
+    const safeIdx = Math.max(0, Math.min(replayData.length - 1, replayIdx));
+    const tfSpec = PRO_TFS.find((t) => t.key === pane.tf) || PRO_TFS[3];
+    const dec = replayDecimals ?? quote?.decimals ?? (pane.target.isEtf ? 3 : 2);
+    decRef.current = dec;
+
+    const prevIdx = prevReplayIdxRef.current;
+    const prevReset = prevReplayResetRef.current;
+    const needFullReload =
+      prevReset !== replayResetSeq ||
+      prevIdx < 0 ||
+      safeIdx < prevIdx ||
+      safeIdx - prevIdx > 25 ||
+      !replayPushRef.current;
+
+    const slice = replayData.slice(0, safeIdx + 1);
+    const smcOut = computeSmc(slice, smcCfgRef.current);
+    smcRef.current = smcOut;
+    onSmcUpdate(pane.id, smcOut);
+
+    if (needFullReload) {
+      replayPushRef.current = null;
+      chart.setDataLoader({
+        getBars: ({ type, callback }) => {
+          if (type === 'init') callback(slice, false);
+          else callback([], false);
+        },
+        subscribeBar: ({ callback }) => {
+          replayPushRef.current = callback;
+        },
+        unsubscribeBar: () => {
+          replayPushRef.current = null;
+        },
+      });
+      chart.setSymbol({
+        ticker: replayBlindMask ? 'BLIND' : pane.target.code,
+        pricePrecision: dec,
+        volumePrecision: 0,
+      });
+      chart.setPeriod(tfSpec.period);
+      chart.removeOverlay();
+      syncIndicators(chart, pane.mainInds, pane.subInds);
+      pushSmcOverlay(chart);
+      setLoading(false);
+      setErr(null);
+    } else if (safeIdx > prevIdx && replayPushRef.current) {
+      for (let i = prevIdx + 1; i <= safeIdx; i++) {
+        replayPushRef.current(replayData[i]);
+      }
+      pushSmcOverlay(chart);
+    }
+
+    prevReplayIdxRef.current = safeIdx;
+    prevReplayResetRef.current = replayResetSeq;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replayActive, replayData, replayIdx, replayResetSeq, replayBlindMask, pane.tf, pane.target.code, pane.target.isEtf, replayDecimals]);
 
   // Sync main & sub indicators
   const syncIndicators = (chart: Chart, mainInds: string[], subInds: string[]) => {
@@ -658,24 +838,40 @@ function ProChartPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawResetSignal]);
 
-  const dec = quote?.decimals ?? (pane.target.isEtf ? 3 : 2);
-  const name = quote?.name || pane.target.name;
+  const dec = (replayActive ? replayDecimals : undefined) ?? quote?.decimals ?? (pane.target.isEtf ? 3 : 2);
+  const name = replayActive && replayBlindMask ? '神秘盲测标的' : quote?.name || pane.target.name;
+  const codeText = replayActive && replayBlindMask ? '••••••' : pane.target.code;
 
   return (
     <div className={`pro-pane ${isActive ? 'is-active' : ''}`} onMouseDown={onFocus}>
       <div className="pro-pane-head">
         <div className="pro-pane-title">
           <strong>{name}</strong>
-          <span className="mono muted-sm">{pane.target.code}</span>
-          {quote && (
+          <span className="mono muted-sm">{codeText}</span>
+          {replayActive && replayBarInfo ? (
+            <span className={`mono pro-pane-px ${chgClass(replayBarInfo.pct)}`}>
+              {replayBarInfo.close.toFixed(dec)} ({fmtPct(replayBarInfo.pct, 2, true)})
+              {!replayBlindMask && <span className="pro-replay-date-chip"> · {replayBarInfo.label}</span>}
+            </span>
+          ) : !replayActive && quote ? (
             <span className={`mono pro-pane-px ${chgClass(quote.changePct)}`}>
               {quote.price.toFixed(dec)} ({fmtPct(quote.changePct, 2, true)})
             </span>
+          ) : null}
+          {!replayActive && quote?.source === 'tencent' && <span className="pro-src-tag mono">实时</span>}
+          {!replayActive && barsMeta?.isFull && (
+            <span className="pro-full-badge mono">
+              {barsMeta.first.slice(0, 4)}~{barsMeta.last.slice(0, 4)} · {barsMeta.count}根
+            </span>
           )}
-          {quote?.source === 'tencent' && <span className="pro-src-tag mono">实时</span>}
+          {replayActive && (
+            <span className={`pro-replay-mode-badge mono ${replayBlindMask ? 'is-blind' : ''}`}>
+              {replayBlindMask ? '盲测隐藏中' : '回放模式'}
+            </span>
+          )}
         </div>
         <div className="pro-pane-tfs">
-          {PRO_TFS.map((t) => (
+          {(replayActive ? PRO_TFS.filter((t) => isDailyOrAbove(t.key)) : PRO_TFS).map((t) => (
             <button
               key={t.key}
               type="button"
@@ -693,7 +889,7 @@ function ProChartPane({
       </div>
 
       <div className="pro-canvas-box">
-        {loading && <div className="pro-canvas-mask mono">加载 K 线中…</div>}
+        {loading && <div className="pro-canvas-mask mono">{pane.fullHistory ? '正在拉取全量历史 K 线…' : '加载 K 线中…'}</div>}
         {err && !loading && <div className="pro-canvas-mask err">{err}</div>}
         <div ref={hostRef} className="pro-canvas-host" />
       </div>
@@ -739,6 +935,7 @@ export default function ProChartTab({
   const [activeDrawTool, setActiveDrawTool] = useState('cursor');
   const [drawResetSignal, setDrawResetSignal] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [fullRefreshKey, setFullRefreshKey] = useState(0);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
@@ -750,6 +947,25 @@ export default function ProChartTab({
 
   const [quotesMap, setQuotesMap] = useState<Record<string, LiveQuote | null>>({});
   const [smcMap, setSmcMap] = useState<Record<string, SmcOutput | null>>({});
+  const [barsMetaMap, setBarsMetaMap] = useState<Record<string, BarsMeta | null>>({});
+
+  // Bar Replay & Blind Test Training state
+  const fullReplayBarsRef = useRef<KlineBar[]>([]);
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
+  const [replayKdata, setReplayKdata] = useState<KLineData[] | null>(null);
+  const [replayTotal, setReplayTotal] = useState(0);
+  const [replayIdx, setReplayIdx] = useState(0);
+  const [replayStartIdx, setReplayStartIdx] = useState(0);
+  const [replayResetSeq, setReplayResetSeq] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState<1 | 2 | 5>(1);
+  const [replayDateInput, setReplayDateInput] = useState('');
+  const [blindActive, setBlindActive] = useState(false);
+  const [blindRevealed, setBlindRevealed] = useState(false);
+  const [replaySim, setReplaySim] = useState<ReplaySimState>(() => makeEmptySim(0, null));
+  const [simWarn, setSimWarn] = useState<string | null>(null);
 
   // Cached fundamental/master bundle per secid for right-rail "大师会诊" tab
   interface MasterBundle {
@@ -775,6 +991,349 @@ export default function ProChartTab({
   const activeQuote = quotesMap[activePane.id] || null;
   const activeSmc = smcMap[activePane.id] || null;
   const activeCost = costLines[activePane.target.secid] ?? null;
+  const activeMeta = barsMetaMap[activePane.id] || null;
+  const replayBlindMask = replayOpen && blindActive && !blindRevealed;
+  const replayTf: '101' | '102' | '103' = isDailyOrAbove(activePane.tf) ? activePane.tf : '101';
+  const replayDecimals = activeQuote?.decimals ?? (activePane.target.isEtf ? 3 : 2);
+
+  // Ensure full history is loaded whenever Bar Replay mode is active (or symbol/tf/fqt changes inside replay)
+  useEffect(() => {
+    if (!replayOpen) return;
+    let alive = true;
+    setReplayPlaying(false);
+    setReplayLoading(true);
+    setReplayError(null);
+    setSimWarn(null);
+
+    if (!isDailyOrAbove(activePane.tf)) {
+      setPanes((prev) =>
+        prev.map((x) => (x.id === activePane.id ? { ...x, tf: '101' } : x)),
+      );
+      return;
+    }
+
+    fetchFullKline(activePane.target.secid, Number(replayTf) as 101 | 102 | 103, activePane.fqt)
+      .then((bars) => {
+        if (!alive) return;
+        if (!bars.length) {
+          setReplayError('未获取到足够的历史 K 线数据，请重试或切换周期。');
+          setReplayLoading(false);
+          return;
+        }
+        fullReplayBarsRef.current = bars;
+        const kdata: KLineData[] = bars.map((b) => ({
+          timestamp: klineBarToTimestamp(b),
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume,
+          turnover: b.amount,
+        }));
+        setReplayKdata(kdata);
+        setReplayTotal(bars.length);
+
+        // Default start: ~1 year ago (or ~60% mark if shorter)
+        const targetBar = bars[Math.max(0, bars.length - 250)];
+        const defaultStart = bars.length > 320 ? bars.length - 250 : Math.max(0, Math.floor(bars.length * 0.5));
+        setReplayStartIdx(defaultStart);
+        setReplayIdx(defaultStart);
+        setReplayDateInput(String(bars[defaultStart]?.time || targetBar?.time || '').slice(0, 10));
+        setReplaySim(makeEmptySim(defaultStart, bars[defaultStart]?.close ?? null));
+        setReplayResetSeq((v) => v + 1);
+        setReplayLoading(false);
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        setReplayError(e instanceof Error ? e.message : '全量历史 K 线拉取失败');
+        setReplayLoading(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [replayOpen, activePane.id, activePane.target.secid, activePane.tf, activePane.fqt, replayTf]);
+
+  // Update simulation equity peak & max drawdown as replay advances
+  useEffect(() => {
+    if (!replayOpen || !replayTotal) return;
+    const bar = fullReplayBarsRef.current[replayIdx];
+    if (!bar) return;
+    const curPrice = bar.close;
+    if (curPrice <= 0) {
+      setSimWarn('当前回放 K 线前复权价 ≤ 0，请切换「不复权」或「后复权」后再模拟交易。');
+      return;
+    }
+    setSimWarn(null);
+    setReplaySim((prev) => {
+      const equity = prev.cash + prev.shares * curPrice;
+      const peak = Math.max(prev.peakEquity, equity);
+      const dd = peak > 0 ? equity / peak - 1 : 0;
+      const nextMdd = Math.min(prev.maxDrawdown, dd);
+      if (peak === prev.peakEquity && nextMdd === prev.maxDrawdown) return prev;
+      return { ...prev, peakEquity: peak, maxDrawdown: nextMdd };
+    });
+  }, [replayIdx, replayOpen, replayTotal]);
+
+  // Auto-reveal blind test when reaching the final bar
+  useEffect(() => {
+    if (replayOpen && blindActive && !blindRevealed && replayTotal > 0 && replayIdx >= replayTotal - 1) {
+      setBlindRevealed(true);
+      setReplayPlaying(false);
+      onToast(`已播放至末尾，盲测自动揭晓：${activeQuote?.name || activePane.target.name}（${activePane.target.code}）`);
+    }
+  }, [replayOpen, blindActive, blindRevealed, replayIdx, replayTotal, activeQuote?.name, activePane.target.name, activePane.target.code, onToast]);
+
+  // Replay playback timer
+  useEffect(() => {
+    if (!replayOpen || !replayPlaying || replayTotal === 0) return;
+    const delayMs = replaySpeed === 1 ? 900 : replaySpeed === 2 ? 450 : 180;
+    const t = window.setInterval(() => {
+      setReplayIdx((prev) => {
+        if (prev >= replayTotal - 1) {
+          setReplayPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, delayMs);
+    return () => window.clearInterval(t);
+  }, [replayOpen, replayPlaying, replaySpeed, replayTotal]);
+
+  // Space / ArrowRight keyboard shortcuts during Bar Replay (ignore focused form controls)
+  useEffect(() => {
+    if (!replayOpen || replayLoading || replayTotal === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = document.activeElement;
+      if (el) {
+        const tag = el.tagName.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el as HTMLElement).isContentEditable) {
+          return;
+        }
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setReplayPlaying((v) => {
+          if (!v && replayIdx >= replayTotal - 1) return false;
+          return !v;
+        });
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setReplayPlaying(false);
+        setReplayIdx((prev) => Math.min(replayTotal - 1, prev + 1));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [replayOpen, replayLoading, replayTotal, replayIdx]);
+
+  const jumpReplayToIndex = (targetIdx: number, opts?: { blind?: boolean; keepReveal?: boolean; msg?: string }) => {
+    const bars = fullReplayBarsRef.current;
+    if (!bars.length) return;
+    const clamped = Math.max(0, Math.min(bars.length - 1, targetIdx));
+    setReplayPlaying(false);
+    setReplayStartIdx(clamped);
+    setReplayIdx(clamped);
+    setReplayDateInput(String(bars[clamped]?.time || '').slice(0, 10));
+    setReplaySim(makeEmptySim(clamped, bars[clamped]?.close ?? null));
+    setSimWarn(bars[clamped]?.close <= 0 ? '当前起点前复权价 ≤ 0，请切换「不复权」或「后复权」后再模拟交易。' : null);
+    if (opts?.blind === true) {
+      setBlindActive(true);
+      setBlindRevealed(false);
+    } else if (opts?.blind === false) {
+      setBlindActive(false);
+      setBlindRevealed(false);
+    }
+    setReplayResetSeq((v) => v + 1);
+    if (opts?.msg) onToast(opts.msg);
+  };
+
+  const jumpReplayByYears = (years: number) => {
+    const bars = fullReplayBarsRef.current;
+    if (!bars.length) return;
+    const lastDateStr = String(bars[bars.length - 1].time).slice(0, 10);
+    const m = lastDateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return;
+    const cut = `${Number(m[1]) - years}-${m[2]}-${m[3]}`;
+    const found = bars.findIndex((b) => String(b.time).slice(0, 10) >= cut);
+    if (found <= 0) {
+      jumpReplayToIndex(Math.min(bars.length - 1, Math.min(60, Math.floor(bars.length * 0.2))), {
+        blind: false,
+        msg: `该标的历史不足 ${years} 年，已跳转至较早起点`,
+      });
+      return;
+    }
+    jumpReplayToIndex(found, { blind: false, msg: `已跳转至约 ${years} 年前（${String(bars[found].time).slice(0, 10)}）` });
+  };
+
+  const jumpReplayByDate = (dateStr: string) => {
+    const bars = fullReplayBarsRef.current;
+    if (!bars.length || !dateStr) return;
+    const found = bars.findIndex((b) => String(b.time).slice(0, 10) >= dateStr);
+    const idx = found >= 0 ? found : bars.length - 1;
+    jumpReplayToIndex(idx, { blind: false });
+  };
+
+  const startBlindRandom = () => {
+    const bars = fullReplayBarsRef.current;
+    if (!bars.length) return;
+    const minIdx = 180;
+    const maxIdx = bars.length - 121;
+    if (maxIdx <= minIdx) {
+      const fallback = Math.max(0, Math.min(bars.length - 2, Math.floor(bars.length * 0.5)));
+      jumpReplayToIndex(fallback, {
+        blind: true,
+        msg: `该标的历史共 ${bars.length} 根（不足 301 根），已随机定位中段进入盲测`,
+      });
+      return;
+    }
+    const rand = minIdx + Math.floor(Math.random() * (maxIdx - minIdx + 1));
+    jumpReplayToIndex(rand, {
+      blind: true,
+      msg: '盲测随机起点已就绪：标的名称、代码与真实年份已遮罩隐藏！',
+    });
+  };
+
+  const handleSimBuy = (fraction: 1 | 0.5) => {
+    const bar = fullReplayBarsRef.current[replayIdx];
+    if (!bar) return;
+    if (!Number.isFinite(bar.close) || bar.close <= 0) {
+      const msg = '早期前复权价 ≤ 0，无法按负价模拟成交，请切换「不复权」或「后复权」再交易！';
+      setSimWarn(msg);
+      onToast(msg);
+      return;
+    }
+    setReplaySim((prev) => {
+      const spend = prev.cash * fraction;
+      if (spend < 1) return prev;
+      const qty = spend / (bar.close * (1 + REPLAY_FEE_RATE));
+      const fee = qty * bar.close * REPLAY_FEE_RATE;
+      const totalShares = prev.shares + qty;
+      const totalCost = prev.shares * prev.avgCost + spend;
+      const nextAvgCost = totalShares > 0 ? totalCost / totalShares : 0;
+      const trade: ReplayTrade = {
+        idx: replayIdx,
+        date: String(bar.time).slice(0, 10),
+        side: 'buy',
+        price: bar.close,
+        shares: qty,
+        amount: spend,
+        fee,
+      };
+      return {
+        ...prev,
+        cash: Math.max(0, prev.cash - spend),
+        shares: totalShares,
+        avgCost: nextAvgCost,
+        trades: [trade, ...prev.trades].slice(0, 12),
+      };
+    });
+  };
+
+  const handleSimSell = (fraction: 1 | 0.5) => {
+    const bar = fullReplayBarsRef.current[replayIdx];
+    if (!bar) return;
+    if (!Number.isFinite(bar.close) || bar.close <= 0) {
+      const msg = '早期前复权价 ≤ 0，无法按负价模拟成交，请切换「不复权」或「后复权」再交易！';
+      setSimWarn(msg);
+      onToast(msg);
+      return;
+    }
+    setReplaySim((prev) => {
+      if (prev.shares <= 1e-8) return prev;
+      const sellQty = fraction === 1 ? prev.shares : prev.shares * 0.5;
+      const gross = sellQty * bar.close;
+      const fee = gross * REPLAY_FEE_RATE;
+      const net = gross - fee;
+      const pnl = net - sellQty * prev.avgCost;
+      const remain = fraction === 1 ? 0 : prev.shares - sellQty;
+      const trade: ReplayTrade = {
+        idx: replayIdx,
+        date: String(bar.time).slice(0, 10),
+        side: 'sell',
+        price: bar.close,
+        shares: sellQty,
+        amount: net,
+        fee,
+        pnl,
+      };
+      return {
+        ...prev,
+        cash: prev.cash + net,
+        shares: remain < 1e-8 ? 0 : remain,
+        avgCost: remain < 1e-8 ? 0 : prev.avgCost,
+        rounds: prev.rounds + 1,
+        wins: prev.wins + (pnl > 0 ? 1 : 0),
+        trades: [trade, ...prev.trades].slice(0, 12),
+      };
+    });
+  };
+
+  const replayCurBar = replayOpen && replayTotal > 0 ? fullReplayBarsRef.current[replayIdx] || null : null;
+  const replayStartBar = replayOpen && replayTotal > 0 ? fullReplayBarsRef.current[replayStartIdx] || null : null;
+  const replayBarInfo = replayCurBar
+    ? { close: replayCurBar.close, pct: replayCurBar.pctChg, label: String(replayCurBar.time).slice(0, 10) }
+    : null;
+  const replayEquity = useMemo(() => {
+    if (!replayCurBar || replayCurBar.close <= 0) return replaySim.cash;
+    return replaySim.cash + replaySim.shares * replayCurBar.close;
+  }, [replaySim.cash, replaySim.shares, replayCurBar]);
+  const replayReturnPct = replayEquity / REPLAY_INIT_CASH - 1;
+  const replayBenchPct =
+    replayCurBar && replayCurBar.close > 0 && replaySim.benchStartPrice && replaySim.benchStartPrice > 0
+      ? replayCurBar.close / replaySim.benchStartPrice - 1
+      : null;
+  const replayWinRate = replaySim.rounds > 0 ? replaySim.wins / replaySim.rounds : null;
+  const replayEnded = replayOpen && replayTotal > 0 && replayIdx >= replayTotal - 1;
+  const showReplaySummary = replayOpen && replayTotal > 0 && (replayEnded || (blindActive && blindRevealed));
+  const replayReviewText = useMemo(() => {
+    if (!showReplaySummary) return '';
+    const diff = replayBenchPct !== null ? replayReturnPct - replayBenchPct : null;
+    const ddTxt = `最大回撤 ${fmtPct(replaySim.maxDrawdown, 1)}`;
+    const wrTxt = replaySim.rounds > 0 ? `，共平仓 ${replaySim.rounds} 回合（胜率 ${((replaySim.wins / replaySim.rounds) * 100).toFixed(0)}%）` : '，期间未完成平仓回合';
+    if (diff === null) {
+      return `本轮模拟收益 ${fmtPct(replayReturnPct, 2, true)}，${ddTxt}${wrTxt}。`;
+    }
+    if (diff > 0.03) {
+      return `跑赢同期买入持有基准 ${(diff * 100).toFixed(1)} 个百分点！${ddTxt}${wrTxt}，节奏把握优于死拿。`;
+    }
+    if (diff < -0.03) {
+      return `跑输同期买入持有基准 ${Math.abs(diff * 100).toFixed(1)} 个百分点。${ddTxt}${wrTxt}，可复盘买卖点是否过早止盈或追高止损。`;
+    }
+    return `与同期买入持有基准基本持平（差值 ${(diff * 100).toFixed(1)}%）。${ddTxt}${wrTxt}，重点看回撤控制是否更从容。`;
+  }, [showReplaySummary, replayReturnPct, replayBenchPct, replaySim.maxDrawdown, replaySim.rounds, replaySim.wins]);
+
+  const toggleReplayMode = () => {
+    if (replayOpen) {
+      setReplayPlaying(false);
+      setReplayOpen(false);
+      setBlindActive(false);
+      setBlindRevealed(false);
+      setSimWarn(null);
+      setReplayKdata(null);
+      return;
+    }
+    setLayout(1);
+    setReplayOpen(true);
+    setBlindActive(false);
+    setBlindRevealed(false);
+    setSmcMenuOpen(false);
+    setIndMenuOpen(false);
+    setCostMenuOpen(false);
+    if (!isDailyOrAbove(activePane.tf)) {
+      updateActivePane({ tf: '101' });
+      onToast('已切换至日K并加载上市至今全部历史用于回放练习');
+    }
+  };
+
+  const toggleActiveFullHistory = () => {
+    if (!isDailyOrAbove(activePane.tf)) {
+      updateActivePane({ tf: '101', fullHistory: true });
+      onToast('已切换至日K并拉取上市至今全量历史');
+      return;
+    }
+    updateActivePane({ fullHistory: !activePane.fullHistory });
+  };
 
   // Lazy-fetch fundamental bundle only when "大师会诊" tab is opened
   useEffect(() => {
@@ -964,6 +1523,8 @@ export default function ProChartTab({
   };
 
   const selectSymbolForActivePane = (item: WatchItem) => {
+    setBlindActive(false);
+    setBlindRevealed(false);
     updateActivePane({ target: item });
     setQuery('');
     setHits([]);
@@ -971,12 +1532,15 @@ export default function ProChartTab({
     window.location.hash = `pro/${item.code}`;
   };
 
-  const visiblePanes = panes.slice(0, layout);
+  const visiblePanes = replayOpen ? [activePane] : panes.slice(0, layout);
   const handleQuoteUpdate = useCallback((paneId: string, q: LiveQuote | null) => {
     setQuotesMap((prev) => ({ ...prev, [paneId]: q }));
   }, []);
   const handleSmcUpdate = useCallback((paneId: string, smc: SmcOutput | null) => {
     setSmcMap((prev) => ({ ...prev, [paneId]: smc }));
+  }, []);
+  const handleBarsMetaUpdate = useCallback((paneId: string, meta: BarsMeta | null) => {
+    setBarsMetaMap((prev) => ({ ...prev, [paneId]: meta }));
   }, []);
 
   const isWatched = watchlist.some((w) => w.secid === activePane.target.secid);
@@ -1200,37 +1764,74 @@ export default function ProChartTab({
 
         <div className="pro-top-right">
           {/* Layout 1 / 2 / 4 */}
-          <div className="pro-seg">
-            {([1, 2, 4] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`pro-seg-btn mono ${layout === m ? 'active' : ''}`}
-                onClick={() => setLayout(m)}
-                title={`${m} 图分屏`}
-              >
-                {m === 1 ? '单图' : m === 2 ? '双图' : '四图'}
-              </button>
-            ))}
-          </div>
+          {!replayOpen && (
+            <div className="pro-seg">
+              {([1, 2, 4] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`pro-seg-btn mono ${layout === m ? 'active' : ''}`}
+                  onClick={() => setLayout(m)}
+                  title={`${m} 图分屏`}
+                >
+                  {m === 1 ? '单图' : m === 2 ? '双图' : '四图'}
+                </button>
+              ))}
+            </div>
+          )}
 
           <button
             type="button"
-            className={`pro-btn ${autoRefresh ? 'is-gold' : ''}`}
-            onClick={() => setAutoRefresh((v) => !v)}
-            title="盘中每 15 秒自动刷新"
+            className={`pro-btn pro-full-btn ${activePane.fullHistory ? 'is-gold' : ''}`}
+            onClick={toggleActiveFullHistory}
+            disabled={replayOpen}
+            title="为当前窗格拉取上市至今全部历史 K 线（支持日K/周K/月K）"
           >
-            {autoRefresh ? '15s刷新开' : '自动刷新'}
+            {activePane.fullHistory ? '全历史已开' : '全部历史'}
           </button>
-          <button type="button" className="pro-btn" onClick={() => setRefreshTick((v) => v + 1)}>
-            刷新
+          {!replayOpen && activeMeta?.isFull && (
+            <span className="pro-meta-chip mono">
+              {activeMeta.first.slice(0, 4)}~{activeMeta.last.slice(0, 4)} · {activeMeta.count}根
+            </span>
+          )}
+          <button
+            type="button"
+            className={`pro-btn pro-replay-btn ${replayOpen ? 'is-gold' : ''}`}
+            onClick={toggleReplayMode}
+            title="进入沉浸式全历史 K 线回放与盲测训练营"
+          >
+            {replayOpen ? '退出回放' : '回放练习'}
           </button>
+
+          {!replayOpen && (
+            <>
+              <button
+                type="button"
+                className={`pro-btn ${autoRefresh ? 'is-gold' : ''}`}
+                onClick={() => setAutoRefresh((v) => !v)}
+                title="盘中每 15 秒自动刷新"
+              >
+                {autoRefresh ? '15s刷新开' : '自动刷新'}
+              </button>
+              <button
+                type="button"
+                className="pro-btn"
+                onClick={() => {
+                  setRefreshTick((v) => v + 1);
+                  if (activePane.fullHistory) setFullRefreshKey((v) => v + 1);
+                }}
+              >
+                刷新
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="pro-btn"
             onClick={() => onToggleWatch(activePane.target)}
+            disabled={replayBlindMask}
           >
-            {isWatched ? '已自选' : '加自选'}
+            {replayBlindMask ? '盲测中' : isWatched ? '已自选' : '加自选'}
           </button>
           <button type="button" className="pro-btn" onClick={onToggleDark}>
             {darkMode ? '浅色' : '深色'}
@@ -1243,6 +1844,263 @@ export default function ProChartTab({
           </button>
         </div>
       </header>
+
+      {/* Immersive Bar Replay & Blind-Test Training Control Strip */}
+      {replayOpen && (
+        <section className="pro-replay-bar" aria-label="K线回放与盲测控制条">
+          <div className="pro-replay-top">
+            <div className="pro-replay-group">
+              <span className="pro-replay-title">
+                {replayBlindMask ? '盲测训练营（零未来函数）' : 'K 线回放练习（零未来函数）'}
+              </span>
+              {!replayLoading && replayTotal > 0 && (
+                <span className="pro-replay-span mono">
+                  {replayBlindMask
+                    ? `已盲测 ${Math.max(0, replayIdx - replayStartIdx)} 根 · 起点与年份已遮罩`
+                    : `${String(fullReplayBarsRef.current[0]?.time || '').slice(0, 7)} ~ ${String(fullReplayBarsRef.current[replayTotal - 1]?.time || '').slice(0, 7)} · 共 ${replayTotal} 根`}
+                </span>
+              )}
+              {replayLoading && <span className="pro-replay-span mono">正在加载上市至今全量历史 K 线…</span>}
+              {replayError && <span className="pro-replay-err">{replayError}</span>}
+            </div>
+
+            <div className="pro-replay-group">
+              {!replayBlindMask && (
+                <label className="pro-replay-date-lbl mono">
+                  <span>起点</span>
+                  <input
+                    type="date"
+                    className="pro-replay-date-input mono"
+                    value={replayDateInput}
+                    disabled={replayLoading || !replayTotal}
+                    onChange={(e) => {
+                      setReplayDateInput(e.target.value);
+                      if (e.target.value) jumpReplayByDate(e.target.value);
+                    }}
+                  />
+                </label>
+              )}
+              {([1, 3, 5, 10] as const).map((y) => (
+                <button
+                  key={y}
+                  type="button"
+                  className="pro-replay-chip"
+                  disabled={replayLoading || !replayTotal}
+                  onClick={() => jumpReplayByYears(y)}
+                >
+                  {y}年前
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`pro-replay-chip is-blind-btn ${replayBlindMask ? 'active' : ''}`}
+                disabled={replayLoading || !replayTotal}
+                onClick={startBlindRandom}
+                title="随机抽取历史中段（至少留 180 根前序 + 120 根后续），遮罩名称/代码/年份盲测"
+              >
+                盲测随机起点
+              </button>
+              {replayBlindMask && (
+                <button
+                  type="button"
+                  className="pro-replay-chip is-reveal-btn"
+                  onClick={() => {
+                    setBlindRevealed(true);
+                    setReplayPlaying(false);
+                  }}
+                >
+                  揭晓盲测
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="pro-replay-controls">
+            <div className="pro-replay-group">
+              <button
+                type="button"
+                className={`pro-replay-btn-main ${replayPlaying ? 'is-playing' : ''}`}
+                disabled={replayLoading || !replayTotal || replayEnded}
+                onClick={() => setReplayPlaying((v) => !v)}
+                title="快捷键：空格键 Space"
+              >
+                {replayPlaying ? '⏸ 暂停' : '▶ 播放'}
+              </button>
+              <button
+                type="button"
+                className="pro-replay-chip mono"
+                disabled={replayLoading || !replayTotal || replayEnded}
+                onClick={() => {
+                  setReplayPlaying(false);
+                  setReplayIdx((p) => Math.min(replayTotal - 1, p + 1));
+                }}
+                title="快捷键：右方向键 →"
+              >
+                +1 根
+              </button>
+              <button
+                type="button"
+                className="pro-replay-chip mono"
+                disabled={replayLoading || !replayTotal || replayEnded}
+                onClick={() => {
+                  setReplayPlaying(false);
+                  setReplayIdx((p) => Math.min(replayTotal - 1, p + 5));
+                }}
+              >
+                +5 根
+              </button>
+              <div className="pro-replay-speeds" role="group" aria-label="播放倍速">
+                {([1, 2, 5] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    className={`pro-replay-speed-btn mono ${replaySpeed === sp ? 'active' : ''}`}
+                    onClick={() => setReplaySpeed(sp)}
+                  >
+                    {sp}x
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pro-replay-slider-wrap">
+              <input
+                type="range"
+                className="pro-replay-slider"
+                min={0}
+                max={Math.max(0, replayTotal - 1)}
+                value={Math.min(replayIdx, Math.max(0, replayTotal - 1))}
+                disabled={replayLoading || replayTotal <= 1}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setReplayPlaying(false);
+                  setReplayIdx(next);
+                  if (!replayBlindMask && fullReplayBarsRef.current[next]) {
+                    setReplayDateInput(String(fullReplayBarsRef.current[next].time).slice(0, 10));
+                  }
+                }}
+              />
+              <span className="pro-replay-pos mono">
+                {replayBlindMask
+                  ? `${replayIdx - replayStartIdx + 1} 步`
+                  : `${replayIdx + 1} / ${replayTotal}${replayCurBar ? ` · ${String(replayCurBar.time).slice(0, 10)}` : ''}`}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              className="pro-replay-chip is-exit"
+              onClick={toggleReplayMode}
+            >
+              退出回放
+            </button>
+          </div>
+
+          {/* Virtual Paper Trading Scoreboard */}
+          <div className="pro-sim-board">
+            <div className="pro-sim-actions">
+              <button
+                type="button"
+                className="pro-sim-btn is-buy"
+                disabled={replayLoading || !replayTotal || replaySim.cash < 1}
+                onClick={() => handleSimBuy(1)}
+              >
+                全仓买
+              </button>
+              <button
+                type="button"
+                className="pro-sim-btn is-buy"
+                disabled={replayLoading || !replayTotal || replaySim.cash < 1}
+                onClick={() => handleSimBuy(0.5)}
+              >
+                半仓买
+              </button>
+              <button
+                type="button"
+                className="pro-sim-btn is-sell"
+                disabled={replayLoading || !replayTotal || replaySim.shares <= 1e-8}
+                onClick={() => handleSimSell(0.5)}
+              >
+                卖一半
+              </button>
+              <button
+                type="button"
+                className="pro-sim-btn is-sell"
+                disabled={replayLoading || !replayTotal || replaySim.shares <= 1e-8}
+                onClick={() => handleSimSell(1)}
+              >
+                清仓
+              </button>
+              <button
+                type="button"
+                className="pro-replay-chip"
+                disabled={replayLoading || !replayTotal}
+                onClick={() => {
+                  setReplaySim(makeEmptySim(replayIdx, replayCurBar?.close ?? null));
+                  setReplayStartIdx(replayIdx);
+                  onToast('模拟账户已重置为 ¥100,000');
+                }}
+              >
+                重置模拟
+              </button>
+              <span className="pro-sim-fee mono">单边手续费 0.03% · {replaySim.shares > 1e-8 ? `持仓中 (${replayCurBar && replayCurBar.close > 0 ? Math.min(100, (replaySim.shares * replayCurBar.close / Math.max(1, replayEquity)) * 100).toFixed(0) : '—'}%)` : '空仓'}</span>
+            </div>
+
+            <div className="pro-sim-stats mono">
+              <div className="pro-sim-stat">
+                <span>总权益</span>
+                <strong>{fmtMoney(replayEquity)}</strong>
+              </div>
+              <div className="pro-sim-stat">
+                <span>累计收益</span>
+                <strong className={chgClass(replayReturnPct)}>{fmtPct(replayReturnPct, 2, true)}</strong>
+              </div>
+              <div className="pro-sim-stat">
+                <span>买入持有基准</span>
+                <strong className={replayBenchPct !== null ? chgClass(replayBenchPct) : ''}>
+                  {replayBenchPct !== null ? fmtPct(replayBenchPct, 2, true) : '—'}
+                </strong>
+              </div>
+              <div className="pro-sim-stat">
+                <span>最大回撤</span>
+                <strong className="down">{fmtPct(replaySim.maxDrawdown, 2)}</strong>
+              </div>
+              <div className="pro-sim-stat">
+                <span>平仓回合 / 胜率</span>
+                <strong>
+                  {replaySim.rounds} 回合 / {replayWinRate !== null ? `${(replayWinRate * 100).toFixed(0)}%` : '—'}
+                </strong>
+              </div>
+            </div>
+
+            {simWarn && <div className="pro-sim-warn">{simWarn}</div>}
+
+            {replaySim.trades.length > 0 && (
+              <div className="pro-sim-trades mono">
+                {replaySim.trades.slice(0, 6).map((tr, i) => (
+                  <span key={`${tr.idx}-${tr.side}-${i}`} className={`pro-sim-trade-chip ${tr.side === 'buy' ? 'is-buy' : 'is-sell'}`}>
+                    {tr.side === 'buy' ? '买' : '卖'} {tr.price.toFixed(replayDecimals)}
+                    {!replayBlindMask && ` (${tr.date.slice(2)})`}
+                    {tr.pnl !== undefined && ` ${tr.pnl >= 0 ? '+' : ''}${tr.pnl.toFixed(0)}`}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {showReplaySummary && (
+              <div className="pro-replay-summary">
+                <strong>
+                  复盘揭晓：{activeQuote?.name || activePane.target.name}（{activePane.target.code}）
+                </strong>
+                <span className="mono">
+                  区间：{replayStartBar ? String(replayStartBar.time).slice(0, 10) : '—'} ~ {replayCurBar ? String(replayCurBar.time).slice(0, 10) : '—'}
+                </span>
+                <p>{replayReviewText}</p>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Main Pro Body: Left Drawing Rail + Center Chart Grid + Right SMC/Watchlist Panel */}
       <div className={`pro-body ${sideOpen ? 'with-side' : ''}`}>
@@ -1273,7 +2131,7 @@ export default function ProChartTab({
         </aside>
 
         {/* Center Multi-Chart Grid */}
-        <div className={`pro-grid layout-${layout}`}>
+        <div className={`pro-grid layout-${replayOpen ? 1 : layout}`}>
           {visiblePanes.map((p) => (
             <ProChartPane
               key={p.id}
@@ -1284,12 +2142,33 @@ export default function ProChartTab({
               activeDrawTool={activeDrawTool}
               drawResetSignal={drawResetSignal}
               refreshTick={refreshTick}
+              fullRefreshKey={fullRefreshKey}
               savedDrawings={drawingsBySecid[p.target.secid] || []}
               costPrice={costLines[p.target.secid] ?? null}
+              replayActive={replayOpen && p.id === activePane.id}
+              replayData={replayOpen && p.id === activePane.id ? replayKdata : null}
+              replayIdx={replayOpen && p.id === activePane.id ? replayIdx : 0}
+              replayResetSeq={replayOpen && p.id === activePane.id ? replayResetSeq : 0}
+              replayBlindMask={replayOpen && p.id === activePane.id && replayBlindMask}
+              replayDecimals={replayDecimals}
+              replayBarInfo={replayOpen && p.id === activePane.id ? replayBarInfo : null}
               onFocus={() => setActiveId(p.id)}
-              onChangeTf={(tf) => setPanes((prev) => prev.map((x) => (x.id === p.id ? { ...x, tf } : x)))}
+              onChangeTf={(tf) =>
+                setPanes((prev) =>
+                  prev.map((x) =>
+                    x.id === p.id
+                      ? {
+                          ...x,
+                          tf,
+                          fullHistory: isDailyOrAbove(tf) ? x.fullHistory : false,
+                        }
+                      : x,
+                  ),
+                )
+              }
               onQuoteUpdate={handleQuoteUpdate}
               onSmcUpdate={handleSmcUpdate}
+              onBarsMetaUpdate={handleBarsMetaUpdate}
               onDrawToolUsed={() => setActiveDrawTool('cursor')}
               onPersistDrawings={onSaveDrawings}
             />
@@ -1311,7 +2190,27 @@ export default function ProChartTab({
               </button>
             </div>
 
-            {sideTab === 'masters' ? (
+            {replayBlindMask && sideTab !== 'smc' ? (
+              <div className="pro-smc-panel pro-blind-shield">
+                <strong>盲测信息保护已开启</strong>
+                <p className="muted-sm">
+                  为避免泄露真实标的、历史基本面或未来走势，盲测期间已屏蔽「大师会诊」与「自选列表」。
+                </p>
+                <p className="muted-sm">
+                  可切回「SMC 解读」查看仅基于当前可见 K 线实时计算的纯技术结构。
+                </p>
+                <button
+                  type="button"
+                  className="pro-btn is-gold"
+                  onClick={() => {
+                    setBlindRevealed(true);
+                    setReplayPlaying(false);
+                  }}
+                >
+                  揭晓盲测答案
+                </button>
+              </div>
+            ) : sideTab === 'masters' ? (
               <div className="pro-smc-panel pro-masters-panel">
                 <div className="pro-smc-head">
                   <strong>{activeQuote?.name || activePane.target.name}</strong>
@@ -1395,8 +2294,8 @@ export default function ProChartTab({
             ) : sideTab === 'smc' ? (
               <div className="pro-smc-panel">
                 <div className="pro-smc-head">
-                  <strong>{activeQuote?.name || activePane.target.name}</strong>
-                  <span className="mono muted-sm">{activePane.target.code}</span>
+                  <strong>{replayBlindMask ? '神秘盲测标的' : activeQuote?.name || activePane.target.name}</strong>
+                  <span className="mono muted-sm">{replayBlindMask ? '••••••' : activePane.target.code}</span>
                 </div>
 
                 {activeSmc ? (

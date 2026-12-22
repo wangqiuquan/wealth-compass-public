@@ -51,13 +51,17 @@
     { "id": "farnam_street", "name": "Farnam Street", "author": "Shane Parrish", "url": "https://fs.blog/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.93, "max_items": 8 },
     { "id": "pragcap", "name": "Pragmatic Capitalism", "author": "Cullen Roche", "url": "https://www.pragcap.com/feed/", "topic_hint": "macro", "lang": "en", "weight": 0.93, "max_items": 6 },
     { "id": "stratechery", "name": "Stratechery", "author": "Ben Thompson", "url": "https://stratechery.com/feed/", "topic_hint": "tech_ai", "lang": "en", "weight": 0.92, "max_items": 6 },
-    { "id": "fin_samurai", "name": "Financial Samurai", "author": "Sam Dogen", "url": "https://www.financialsamurai.com/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.91, "max_items": 6 }
+    { "id": "fin_samurai", "name": "Financial Samurai", "author": "Sam Dogen", "url": "https://www.financialsamurai.com/feed/", "topic_hint": "wealth", "lang": "en", "weight": 0.91, "max_items": 6 },
+    { "id": "neckar", "name": "Neckar's Insecurity Analysis", "author": "Frederik Gieschen", "url": "https://neckar.substack.com/feed", "topic_hint": "companies", "lang": "en", "weight": 0.98, "max_items": 8 },
+    { "id": "kingswell", "name": "Kingswell", "author": "Kingswell", "url": "https://www.kingswell.io/feed", "topic_hint": "companies", "lang": "en", "weight": 0.97, "max_items": 8 },
+    { "id": "intrinsic_inv", "name": "Intrinsic Investing", "author": "Ensemble Capital", "url": "https://www.intrinsicinvesting.com/feed/", "topic_hint": "companies", "lang": "en", "weight": 0.96, "max_items": 8 },
+    { "id": "paul_graham", "name": "Paul Graham Essays", "author": "Paul Graham", "url": "http://www.aaronsw.com/2002/feeds/pgessays.rss", "topic_hint": "wealth", "lang": "en", "weight": 0.95, "max_items": 6 }
   ],
   "community_apis": {
     "hn_enabled": true,
     "hn_min_points": 180,
     "hn_max_items": 30,
     "wscn_enabled": true,
-    "wscn_max_items": 20
+    "wscn_max_items": 8
   }
 }

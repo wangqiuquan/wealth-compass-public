@@ -2,7 +2,17 @@ export type Tone = 'cold' | 'cool' | 'neutral' | 'warm' | 'hot';
 export type StockStyle = 'blue_chip' | 'white_horse' | 'hard_tech' | 'hk_unicorn';
 export type IndexGroup = 'broad' | 'dividend_style' | 'sector' | 'hk';
 export type NewsKind = 'video' | 'community' | 'essay' | 'flash';
-export type NewsPlatform = 'youtube' | 'xueqiu' | 'x' | 'blog' | 'hn' | 'wallstreetcn' | 'web';
+export type NewsPlatform =
+  | 'youtube'
+  | 'xueqiu'
+  | 'x'
+  | 'blog'
+  | 'hn'
+  | 'wallstreetcn'
+  | 'web'
+  | 'douyin'
+  | 'taoguba'
+  | 'classic';
 export type BookStage = 'mindset' | 'index' | 'value' | 'cycle';
 export type BookStatus = 'none' | 'want' | 'reading' | 'done';
 
@@ -284,6 +294,7 @@ export interface NewsItem {
   read_minutes?: number;
   has_full_article?: boolean;
   full_expires_at?: string;
+  full_char_count?: number;
 }
 
 export interface FullArticlePayload {
@@ -347,6 +358,66 @@ export interface SmcPrefs {
   showFVG: boolean;
   showEQHL: boolean;
   showZones: boolean;
+}
+
+export interface StockReportItem {
+  title: string;
+  orgSName: string;
+  researcher: string;
+  publishDate: string;
+  emRatingName: string;
+  sRatingName: string;
+  ratingChange: string;
+  predictThisYearEps: number | null;
+  predictThisYearPe: number | null;
+  predictNextYearEps: number | null;
+  predictNextYearPe: number | null;
+  url: string;
+  infoCode: string;
+  plainHint: string;
+}
+
+export interface StockNoticeItem {
+  artCode: string;
+  title: string;
+  noticeDate: string;
+  columnName: string;
+  url: string;
+  sentiment: 'good' | 'neutral' | 'warn';
+  plainTag: string;
+  plainExplain: string;
+}
+
+export interface StockNewsItem {
+  title: string;
+  date: string;
+  mediaName: string;
+  url: string;
+  summary: string;
+}
+
+export type MasterLibraryCategory = 'legends' | 'cn_masters' | 'modern_wealth';
+
+export interface MasterLibrarySection {
+  heading: string;
+  body: string;
+  quote?: string;
+}
+
+export interface MasterLibraryArticle {
+  id: string;
+  category: MasterLibraryCategory;
+  author: string;
+  era: string;
+  title: string;
+  subtitle: string;
+  source_note: string;
+  risk_note?: string;
+  read_minutes: number;
+  tags: string[];
+  takeaways: string[];
+  sections: MasterLibrarySection[];
+  checklist: string[];
 }
 
 export interface UserState {

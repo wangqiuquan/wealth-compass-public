@@ -35,6 +35,11 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse, quote
 
 import httpx
 
+try:
+    import trafilatura  # type: ignore[import-untyped]
+except ImportError:
+    trafilatura = None  # type: ignore[assignment]
+
 APP_ROOT = Path(__file__).resolve().parents[1]
 SOURCES_PATH = APP_ROOT / "scripts" / "sources.json"
 OUTPUT_PATH = APP_ROOT / "public" / "data" / "news-snapshot.json"
@@ -44,6 +49,7 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 RETENTION_DAYS = 90
 FULL_ARTICLE_RETENTION_DAYS = 7
 MAX_FULL_ARTICLE_CHARS = 12000
+MIN_BLOG_FULL_CHARS = 600
 MAX_ITEMS = 600
 MAX_FX_ENRICH = 10
 _GTRANS_URL = "https://translate.googleapis.com/translate_a/single"
@@ -1085,22 +1091,155 @@ def extract_paragraphs_from_html(raw_html: str, max_chars: int = MAX_FULL_ARTICL
     return paras, truncated
 
 
+def extract_paragraphs_with_trafilatura(
+    raw_html: str,
+    max_chars: int = MAX_FULL_ARTICLE_CHARS,
+) -> tuple[list[str], bool]:
+    if trafilatura is None or not raw_html or not raw_html.strip():
+        return [], False
+    try:
+        extracted = trafilatura.extract(
+            raw_html,
+            include_comments=False,
+            include_tables=False,
+            no_fallback=False,
+        )
+    except Exception:  # noqa: BLE001
+        return [], False
+    if not extracted or not extracted.strip():
+        return [], False
+    chunks = re.split(r"\n\s*\n|\n", extracted)
+    paras: list[str] = []
+    seen_recent: set[str] = set()
+    total = 0
+    truncated = False
+    for ch in chunks:
+        s = _TAG_RE.sub(" ", html.unescape(ch))
+        s = _SPACE_RE.sub(" ", s).strip()
+        if len(s) < 18:
+            continue
+        if len(_URL_RE.sub("", s).strip()) < 18:
+            continue
+        if _ARTICLE_NOISE_RE.search(s) and len(s) < 220:
+            continue
+        norm = s.lower()[:120]
+        if norm in seen_recent:
+            continue
+        seen_recent.add(norm)
+        if total + len(s) > max_chars and paras:
+            truncated = True
+            break
+        paras.append(s)
+        total += len(s)
+    return paras, truncated
+
+
 def fetch_article_paragraphs_from_web(client: httpx.Client, url: str) -> tuple[list[str], bool]:
     host = urlparse(url).netloc.lower()
     if any(skip in host for skip in ("youtube.com", "youtu.be", "x.com", "twitter.com", "xueqiu.com", "wallstreetcn.com")):
         return [], False
     try:
-        r = client.get(url, timeout=10.0, follow_redirects=True)
+        r = client.get(url, timeout=12.0, follow_redirects=True)
         if r.status_code != 200 or "text/html" not in r.headers.get("content-type", "").lower():
+            return [], False
+        if "sg-captcha" in {k.lower() for k in r.headers}:
             return [], False
         text = r.text
         # Quick bailout on obvious bot / login walls
         low_head = text[:4000].lower()
         if any(w in low_head for w in ("cf-browser-verification", "just a moment...", "captcha", "enable javascript and cookies")):
             return [], False
+        if trafilatura is not None:
+            t_paras, t_trunc = extract_paragraphs_with_trafilatura(text)
+            if sum(len(p) for p in t_paras) >= 350:
+                return t_paras, t_trunc
         return extract_paragraphs_from_html(text)
     except Exception:  # noqa: BLE001
         return [], False
+
+
+def fetch_oaktree_memos(client: httpx.Client, max_items: int = 6) -> list[dict[str, Any]]:
+    """Fetch latest Howard Marks memos from Oaktree Capital (fail-safe, never blocks main run)."""
+    index_url = "https://www.oaktreecapital.com/insights/memos"
+    out: list[dict[str, Any]] = []
+    try:
+        r = _http_get(client, index_url, retries=1)
+        page = r.text
+    except Exception:  # noqa: BLE001
+        return []
+
+    memo_entries: list[tuple[str, str, str]] = []
+    seen_slugs: set[str] = set()
+
+    # Primary pattern: capture full <time>...</time> block then pull ISO date robustly (Oaktree emits datetime=">2026-...")
+    card_pat = re.compile(
+        r'(<time\b[^>]*>([^<]*)</time>)'
+        r'.{0,600}?'
+        r'<a[^>]*href=["\'](/insights/memo/[a-z0-9\-]+)["\'][^>]*>(.*?)</a>',
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    for m in card_pat.finditer(page):
+        time_tag, dt_text, href, raw_title = m.group(1), m.group(2) or "", m.group(3), m.group(4)
+        slug = href.lower()
+        if slug in seen_slugs:
+            continue
+        title = _SPACE_RE.sub(" ", strip_html(raw_title)).strip()
+        if not title or len(title) < 4:
+            continue
+        seen_slugs.add(slug)
+        iso_m = re.search(r"(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}:\d{2}))?", time_tag)
+        if iso_m:
+            pub_raw = f"{iso_m.group(1)}T{iso_m.group(2)}Z" if iso_m.group(2) else f"{iso_m.group(1)}T00:00:00Z"
+        else:
+            pub_raw = dt_text.strip()
+        memo_entries.append((href, title, pub_raw))
+        if len(memo_entries) >= max_items:
+            break
+
+    # Fallback pattern if card markup changes
+    if not memo_entries:
+        link_pat = re.compile(
+            r'<a[^>]*href=["\'](/insights/memo/[a-z0-9\-]+)["\'][^>]*>(.*?)</a>',
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        for m in link_pat.finditer(page):
+            href, raw_title = m.group(1), m.group(2)
+            slug = href.lower()
+            if slug in seen_slugs:
+                continue
+            title = _SPACE_RE.sub(" ", strip_html(raw_title)).strip()
+            if not title or len(title) < 4:
+                continue
+            seen_slugs.add(slug)
+            memo_entries.append((href, title, ""))
+            if len(memo_entries) >= max_items:
+                break
+
+    for href, title, pub_raw in memo_entries:
+        full_url = f"https://www.oaktreecapital.com{href}"
+        paras, _ = fetch_article_paragraphs_from_web(client, full_url)
+        if not paras:
+            continue
+        body_full = "\n\n".join(paras)
+        body_excerpt = "\n".join(paras)[:2400]
+        if len(body_excerpt) < 120:
+            continue
+        out.append({
+            "title": title[:140],
+            "body": body_excerpt,
+            "_raw_full_html": body_full,
+            "url": full_url,
+            "author": "Howard Marks",
+            "source_name": "Oaktree Memos",
+            "platform": "blog",
+            "kind": "essay",
+            "lang": "en",
+            "topic_hint": "macro",
+            "weight": 0.99,
+            "published_raw": pub_raw,
+            "engagement": {},
+        })
+    return out
 
 
 def translate_paragraphs_zh(client: httpx.Client, paragraphs: list[str]) -> list[str]:
@@ -1149,11 +1288,12 @@ def _hydrate_one_article(
     raw_html: str,
     expires_date: str,
     client: httpx.Client,
-) -> tuple[str, bool, bool]:
-    """Return (id, ok, is_new_hydration)."""
+) -> tuple[str, bool, bool, bool]:
+    """Return (id, ok, is_new_hydration, dropped_short_blog)."""
     iid = str(it.get("id") or "")
     art_path = ARTICLES_DIR / f"{iid}.json"
     lang = str(it.get("lang") or "en")
+    is_blog = str(it.get("platform") or "") == "blog"
 
     # 1. Reuse existing valid cached article JSON with zero network cost
     if art_path.exists():
@@ -1163,15 +1303,21 @@ def _hydrate_one_article(
             paras_zh = old.get("paragraphs_zh") or []
             zh_ok = (lang != "en") or (bool(paras_zh) and len(paras_zh) == len(paras))
             if paras and zh_ok:
+                char_cnt = int(old.get("char_count") or sum(len(x) for x in paras))
+                if is_blog and char_cnt < MIN_BLOG_FULL_CHARS:
+                    it["has_full_article"] = False
+                    it.pop("full_expires_at", None)
+                    it.pop("full_char_count", None)
+                    return iid, False, False, True
                 if old.get("expires_date") != expires_date:
                     old["expires_date"] = expires_date
                     _write_json_atomic(art_path, old)
                 it["has_full_article"] = True
                 it["full_expires_at"] = expires_date
-                char_cnt = int(old.get("char_count") or sum(len(x) for x in paras))
+                it["full_char_count"] = char_cnt
                 if char_cnt > 400:
                     it["read_minutes"] = max(1, min(30, math.ceil(char_cnt / (380 if lang == "zh" else 1100))))
-                return iid, True, False
+                return iid, True, False, False
         except (json.JSONDecodeError, OSError):
             pass
 
@@ -1190,7 +1336,15 @@ def _hydrate_one_article(
     if not paras:
         it["has_full_article"] = False
         it.pop("full_expires_at", None)
-        return iid, False, False
+        it.pop("full_char_count", None)
+        return iid, False, False, is_blog
+
+    char_count = sum(len(x) for x in paras)
+    if is_blog and char_count < MIN_BLOG_FULL_CHARS:
+        it["has_full_article"] = False
+        it.pop("full_expires_at", None)
+        it.pop("full_char_count", None)
+        return iid, False, False, True
 
     paras_zh: list[str] = []
     if lang == "en":
@@ -1199,9 +1353,9 @@ def _hydrate_one_article(
             # Keep has_full_article False if translation failed; retries next run
             it["has_full_article"] = False
             it.pop("full_expires_at", None)
-            return iid, False, False
+            it.pop("full_char_count", None)
+            return iid, False, False, False
 
-    char_count = sum(len(x) for x in paras)
     payload: dict[str, Any] = {
         "id": iid,
         "url": str(it.get("url") or ""),
@@ -1221,8 +1375,9 @@ def _hydrate_one_article(
     _write_json_atomic(art_path, payload)
     it["has_full_article"] = True
     it["full_expires_at"] = expires_date
+    it["full_char_count"] = char_count
     it["read_minutes"] = max(1, min(30, math.ceil(char_count / (380 if lang == "zh" else 1100))))
-    return iid, True, True
+    return iid, True, True, False
 
 
 def sync_full_articles(
@@ -1234,7 +1389,7 @@ def sync_full_articles(
     max_workers: int = 4,
     time_budget_seconds: float = 240.0,
 ) -> dict[str, int]:
-    """Hydrate 7-day rolling full-text articles and purge expired JSON files."""
+    """Hydrate 7-day rolling full-text articles, drop short (<600 char) 7-day blog posts, and GC expired JSON."""
     ARTICLES_DIR.mkdir(parents=True, exist_ok=True)
     full_cutoff = now - timedelta(days=FULL_ARTICLE_RETENTION_DAYS)
 
@@ -1245,11 +1400,13 @@ def sync_full_articles(
         if kind == "video" or pub_dt < full_cutoff:
             it["has_full_article"] = False
             it.pop("full_expires_at", None)
+            it.pop("full_char_count", None)
             continue
         expires_date = (pub_dt.astimezone(BEIJING_TZ).date() + timedelta(days=FULL_ARTICLE_RETENTION_DAYS)).isoformat()
         candidates.append((it, expires_date))
 
     active_ids: set[str] = set()
+    short_blog_drop_ids: set[str] = set()
     newly_hydrated = 0
     t0 = time.monotonic()
 
@@ -1259,7 +1416,10 @@ def sync_full_articles(
         iid = str(it.get("id") or "")
         art_path = ARTICLES_DIR / f"{iid}.json"
         if art_path.exists():
-            _, ok, is_new = _hydrate_one_article(it, raw_full_by_id.get(iid, ""), exp, client)
+            _, ok, is_new, dropped_short = _hydrate_one_article(it, raw_full_by_id.get(iid, ""), exp, client)
+            if dropped_short:
+                short_blog_drop_ids.add(iid)
+                continue
             if ok:
                 active_ids.add(iid)
                 if is_new:
@@ -1275,20 +1435,26 @@ def sync_full_articles(
             ]
             for i, fut in enumerate(as_completed(futs), 1):
                 try:
-                    iid, ok, is_new = fut.result()
-                    if ok:
+                    iid, ok, is_new, dropped_short = fut.result()
+                    if dropped_short:
+                        short_blog_drop_ids.add(iid)
+                    elif ok:
                         active_ids.add(iid)
                     if is_new:
                         newly_hydrated += 1
                 except Exception:  # noqa: BLE001
                     pass
                 if i % 5 == 0 or i == len(to_fetch):
-                    print(f"[FULL_ARTICLES] {i}/{len(to_fetch)} processed (new={newly_hydrated}, {time.monotonic() - t0:.1f}s)", flush=True)
+                    print(f"[FULL_ARTICLES] {i}/{len(to_fetch)} processed (new={newly_hydrated}, dropped_short={len(short_blog_drop_ids)}, {time.monotonic() - t0:.1f}s)", flush=True)
                 if time.monotonic() - t0 > time_budget_seconds:
                     print(f"[FULL_ARTICLES] Time budget reached ({time_budget_seconds:.0f}s); remaining retry next run.", flush=True)
                     for rem in futs:
                         rem.cancel()
                     break
+
+    # Remove confirmed 7-day short (<600 chars) blog posts from output items in place
+    if short_blog_drop_ids:
+        items[:] = [it for it in items if str(it.get("id") or "") not in short_blog_drop_ids]
 
     # Garbage collect expired or removed article JSON files
     deleted = 0
@@ -1307,6 +1473,7 @@ def sync_full_articles(
         "active": len(active_ids),
         "new": newly_hydrated,
         "deleted": deleted,
+        "dropped_short": len(short_blog_drop_ids),
         "total_kb": round(total_bytes / 1024.0, 1),
     }
 
@@ -1355,7 +1522,7 @@ def translate_english_items(
 
 
 def build_allowed_sources(cfg: dict[str, Any]) -> set[str]:
-    allowed: set[str] = {"Hacker News", "华尔街见闻"}
+    allowed: set[str] = {"Hacker News", "华尔街见闻", "Oaktree Memos"}
     for ch in cfg.get("youtube_channels") or []:
         allowed.add(ch["name"])
     for xq in cfg.get("xueqiu_feeds") or []:
@@ -1707,24 +1874,33 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             "fx_enriched": fx_ok,
         }
 
-        # 4. 16 verified full-text finance/economics/behavioral RSS/Atom blogs
+        # 4. Verified full-text finance/economics/behavioral RSS/Atom blogs
         for feed in cfg.get("rss_feeds") or []:
             try:
                 r = _http_get(client, feed["url"], retries=2)
+                if r.status_code == 202 or "sg-captcha" in {k.lower() for k in r.headers}:
+                    raise RuntimeError("CaptchaBlocked")
                 max_items = int(feed.get("max_items", 10))
                 entries = parse_rss_or_atom(r.text)[:max_items]
                 kept = 0
                 for e in entries:
                     title = strip_html(e.get("title") or "")
-                    body = strip_html(e.get("body") or "")
+                    raw_entry_body = str(e.get("body") or "")
+                    body = strip_html(raw_entry_body)
                     if not title or not e.get("url"):
                         continue
+                    # Feeds like Paul Graham Essays omit <description>; hydrate full essay body from web
+                    if len(body) < 120:
+                        web_paras, _ = fetch_article_paragraphs_from_web(client, str(e["url"]))
+                        if web_paras:
+                            raw_entry_body = "\n\n".join(web_paras)
+                            body = "\n".join(web_paras)
                     if not is_high_signal_item(platform="blog", title=title, body=body):
                         continue
                     raw.append({
                         "title": title[:140],
                         "body": body[:2400],
-                        "_raw_full_html": str(e.get("body") or body),
+                        "_raw_full_html": raw_entry_body or body,
                         "url": e["url"],
                         "author": feed.get("author") or feed["name"],
                         "source_name": feed["name"],
@@ -1739,7 +1915,17 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
                     kept += 1
                 health[feed["id"]] = {"name": feed["name"], "status": "ok" if kept else "empty", "count": kept}
             except Exception as exc:  # noqa: BLE001
-                health[feed["id"]] = {"name": feed["name"], "status": "error", "count": 0, "error": type(exc).__name__}
+                err_name = str(exc) if isinstance(exc, RuntimeError) and str(exc) == "CaptchaBlocked" else type(exc).__name__
+                health[feed["id"]] = {"name": feed["name"], "status": "error", "count": 0, "error": err_name}
+
+        # 4b. Howard Marks Oaktree Capital Memos (latest 6)
+        oaktree_rows = fetch_oaktree_memos(client, max_items=6)
+        raw.extend(oaktree_rows)
+        health["oaktree_memos"] = {
+            "name": "Oaktree Memos",
+            "status": "ok" if oaktree_rows else "error",
+            "count": len(oaktree_rows),
+        }
 
         # 5. Community APIs: HN finance/economics + WallstreetCN macro/policy/earnings
         comm_cfg = cfg.get("community_apis") or {}
@@ -1770,7 +1956,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
 
         # 7. Hydrate 7-day rolling full-text articles (with 1-to-1 Chinese translation) & GC expired
         full_stats = sync_full_articles(client, items, raw_full_by_id, now=now)
-        print(f"[FULL_ARTICLES] active={full_stats['active']} new={full_stats['new']} deleted={full_stats['deleted']} total_kb={full_stats['total_kb']}", flush=True)
+        print(f"[FULL_ARTICLES] active={full_stats['active']} new={full_stats['new']} dropped_short={full_stats['dropped_short']} deleted={full_stats['deleted']} total_kb={full_stats['total_kb']}", flush=True)
 
     by_topic = Counter(it["topic"] for it in items)
     by_kind = Counter(it["kind"] for it in items)
@@ -1788,7 +1974,9 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             "translated_this_run": translated_cnt,
             "full_article_days": FULL_ARTICLE_RETENTION_DAYS,
             "full_article_active": full_stats["active"],
-            "version": "wealth-compass-news-v4",
+            "dropped_short_blogs": full_stats["dropped_short"],
+            "trafilatura_enabled": trafilatura is not None,
+            "version": "wealth-compass-news-v5",
         },
         "topics": cfg["topics"],
         "stats": {

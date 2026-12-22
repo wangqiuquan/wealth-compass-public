@@ -101,6 +101,12 @@ export function platformLabel(p: NewsPlatform): string {
       return 'Hacker News';
     case 'wallstreetcn':
       return '华尔街见闻';
+    case 'douyin':
+      return '抖音';
+    case 'taoguba':
+      return '淘股吧';
+    case 'classic':
+      return '大师文库';
     default:
       return '精选';
   }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { NewsItem, TopicMeta } from '../types';
+import type { NewsItem, NewsPlatform, TopicMeta } from '../types';
 import { todayDateKey } from '../format';
 
 interface Props {
@@ -26,17 +26,82 @@ interface FxTweetResponse {
   };
 }
 
+type ClipPlatformKey = 'douyin' | 'taoguba' | 'xueqiu' | 'x' | 'blog';
+
+const MAX_CLIP_CHARS = 20000;
+
+const CLIP_PLATFORM_OPTIONS: {
+  id: ClipPlatformKey;
+  label: string;
+  sourceName: string;
+  tag: string;
+  urlPlaceholder: string;
+  authorPlaceholder: string;
+}[] = [
+  {
+    id: 'douyin',
+    label: '抖音（口播稿 / 笔记）',
+    sourceName: '我的剪藏 · 抖音',
+    tag: '抖音',
+    urlPlaceholder: 'https://www.douyin.com/...（可选）',
+    authorPlaceholder: '例如：某财经博主 / 口播账号',
+  },
+  {
+    id: 'taoguba',
+    label: '淘股吧（实战复盘）',
+    sourceName: '我的剪藏 · 淘股吧',
+    tag: '淘股吧',
+    urlPlaceholder: 'https://www.taoguba.com.cn/...（可选）',
+    authorPlaceholder: '例如：实战复盘作者ID',
+  },
+  {
+    id: 'xueqiu',
+    label: '雪球（深度长文）',
+    sourceName: '我的剪藏 · 雪球',
+    tag: '雪球',
+    urlPlaceholder: 'https://xueqiu.com/...（可选）',
+    authorPlaceholder: '例如：雪球专栏作者',
+  },
+  {
+    id: 'x',
+    label: 'X / Twitter',
+    sourceName: '我的剪藏 · X',
+    tag: 'X',
+    urlPlaceholder: 'https://x.com/morganhousel/status/...',
+    authorPlaceholder: '例如：@morganhousel',
+  },
+  {
+    id: 'blog',
+    label: '深度专栏 / 公众号',
+    sourceName: '我的剪藏 · 深度专栏',
+    tag: '专栏',
+    urlPlaceholder: 'https://mp.weixin.qq.com/... 或专栏链接（可选）',
+    authorPlaceholder: '例如：作者或公众号名称',
+  },
+];
+
 function parseXUrl(raw: string): { handle: string; id: string } | null {
   const m = raw.trim().match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]+)\/status\/(\d+)/i);
   if (!m) return null;
   return { handle: m[1], id: m[2] };
 }
 
+function normalizeParagraphs(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join('\n\n');
+}
+
 export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
+  const [platform, setPlatform] = useState<ClipPlatformKey>('douyin');
   const [url, setUrl] = useState('');
   const [author, setAuthor] = useState('');
   const [title, setTitle] = useState('');
-  const [summary, setSummary] = useState('');
+  const [body, setBody] = useState('');
   const [topic, setTopic] = useState<string>(topics[0]?.id || 'macro');
   const [likes, setLikes] = useState<number | undefined>();
   const [retweets, setRetweets] = useState<number | undefined>();
@@ -62,11 +127,17 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
 
   if (!open) return null;
 
+  const platformMeta =
+    CLIP_PLATFORM_OPTIONS.find((p) => p.id === platform) || CLIP_PLATFORM_OPTIONS[0];
+  const parsedX = parseXUrl(url);
+  const charCount = body.length;
+  const estMinutes = Math.max(1, Math.round(body.trim().length / 320));
+
   const resetAndClose = () => {
     setUrl('');
     setAuthor('');
     setTitle('');
-    setSummary('');
+    setBody('');
     setLikes(undefined);
     setRetweets(undefined);
     setReplies(undefined);
@@ -78,7 +149,10 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
   const handleFetch = async () => {
     const parsed = parseXUrl(url);
     if (!parsed) {
-      setFeedback({ tone: 'warn', text: '请输入有效的 x.com 或 twitter.com 推文链接（含 /status/数字ID）。' });
+      setFeedback({
+        tone: 'warn',
+        text: '请输入有效的 x.com 或 twitter.com 推文链接（含 /status/数字ID）后再使用自动抓取；其他平台可直接粘贴正文。',
+      });
       return;
     }
     setFetching(true);
@@ -93,19 +167,21 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
         ? `${tw.author.name} (@${tw.author.screen_name || parsed.handle})`
         : `@${parsed.handle}`;
       const cleanText = tw.text.replace(/\s+/g, ' ').trim();
+      setPlatform('x');
       setAuthor(authorLabel);
       setTitle(cleanText.length > 56 ? `${cleanText.slice(0, 56)}…` : cleanText);
-      setSummary(tw.text.trim());
+      setBody(tw.text.trim().slice(0, MAX_CLIP_CHARS));
       setLikes(tw.likes);
       setRetweets(tw.retweets);
       setReplies(tw.replies);
       setPublishedAt(tw.created_at || new Date().toISOString());
-      setFeedback({ tone: 'ok', text: '已自动抓取推文正文与互动数据，可核对主题后保存。' });
+      setFeedback({ tone: 'ok', text: '已自动抓取 X 推文正文与互动数据，核对主题后即可保存。' });
     } catch {
+      setPlatform('x');
       setAuthor(`@${parsed.handle}`);
       setFeedback({
         tone: 'warn',
-        text: '自动抓取暂不可用（可能是网络限制或推文受限），请直接手动填写标题和摘录。',
+        text: '自动抓取暂不可用（可能是网络限制或推文受限），请直接手动填写标题并粘贴正文。',
       });
     } finally {
       setFetching(false);
@@ -114,77 +190,135 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanUrl = url.trim();
-    const cleanSummary = summary.trim();
-    const cleanTitle = title.trim() || cleanSummary.slice(0, 52);
-    if (!cleanTitle && !cleanSummary) {
-      setFeedback({ tone: 'warn', text: '请至少填写标题或正文摘录。' });
+    const rawUrl = url.trim();
+    const normalizedBody = normalizeParagraphs(body);
+    if (normalizedBody.length > MAX_CLIP_CHARS) {
+      setFeedback({
+        tone: 'warn',
+        text: `正文长度超过上限 ${MAX_CLIP_CHARS.toLocaleString('en-US')} 字，请适当精简后再保存。`,
+      });
       return;
     }
+    const cleanTitle = title.trim() || normalizedBody.replace(/\n+/g, ' ').slice(0, 56);
+    if (!cleanTitle && !normalizedBody) {
+      setFeedback({ tone: 'warn', text: '请至少填写标题或粘贴正文内容。' });
+      return;
+    }
+
+    const finalBody = normalizedBody || cleanTitle;
+    const summaryText = finalBody.replace(/\n+/g, ' ').trim();
+    const summaryPreview = summaryText.length > 220 ? `${summaryText.slice(0, 220)}…` : summaryText;
+    const firstPara = finalBody.split(/\n{2,}/)[0] || summaryPreview;
+    const takeaway = firstPara.length > 140 ? `${firstPara.slice(0, 140)}…` : firstPara;
+
     const iso = publishedAt && !Number.isNaN(Date.parse(publishedAt))
       ? new Date(publishedAt).toISOString()
       : new Date().toISOString();
     const pubDate = iso.slice(0, 10) || todayDateKey();
-    const hasCjk = /[\u4e00-\u9fff]/.test(`${cleanTitle}${cleanSummary}`);
-    const words = cleanSummary.length || cleanTitle.length;
+    const hasCjk = /[\u4e00-\u9fff]/.test(`${cleanTitle}${finalBody}`);
+    const bodyChars = finalBody.replace(/\s+/g, '').length;
+    const safeUrl = /^https?:\/\//i.test(rawUrl)
+      ? rawUrl
+      : platform === 'x'
+        ? 'https://x.com'
+        : '';
+
     const item: NewsItem = {
       id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       title: cleanTitle,
       title_zh: hasCjk ? cleanTitle : undefined,
-      summary: cleanSummary || cleanTitle,
-      summary_zh: hasCjk ? cleanSummary || cleanTitle : undefined,
-      body_excerpt: cleanSummary || cleanTitle,
-      body_excerpt_zh: hasCjk ? cleanSummary || cleanTitle : undefined,
-      url: cleanUrl || 'https://x.com',
-      author: author.trim() || '个人剪藏',
-      source_name: '我的剪藏 · X',
-      platform: 'x',
-      kind: 'community',
+      summary: summaryPreview,
+      summary_zh: hasCjk ? summaryPreview : undefined,
+      body_excerpt: finalBody,
+      body_excerpt_zh: hasCjk ? finalBody : undefined,
+      url: safeUrl,
+      author: author.trim() || `${platformMeta.tag}剪藏`,
+      source_name: platformMeta.sourceName,
+      platform: platform as NewsPlatform,
+      kind: platform === 'x' && bodyChars < 500 ? 'community' : 'essay',
       topic,
-      tags: ['个人剪藏', 'X'],
+      tags: ['个人剪藏', platformMeta.tag, '永久精读'],
       lang: hasCjk ? 'zh' : 'en',
       published_at: iso,
       published_date: pubDate,
       quality_score: 90,
-      takeaways: cleanSummary ? [cleanSummary.slice(0, 140)] : [],
-      takeaways_zh: hasCjk && cleanSummary ? [cleanSummary.slice(0, 140)] : undefined,
+      takeaways: takeaway ? [takeaway] : [],
+      takeaways_zh: hasCjk && takeaway ? [takeaway] : undefined,
       engagement:
         likes || retweets || replies
           ? { likes, retweets, replies }
           : undefined,
-      read_minutes: Math.max(1, Math.round(words / 280)),
+      read_minutes: Math.max(1, Math.round(bodyChars / 320)),
+      has_full_article: true,
+      full_char_count: bodyChars,
     };
     onSave(item);
     resetAndClose();
   };
 
   return (
-    <div className="modal-mask" onClick={resetAndClose} role="dialog" aria-modal="true" aria-label="剪藏 X 推文">
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-mask"
+      onClick={resetAndClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="剪藏全网好文"
+    >
+      <div className="modal-box is-clip-wide" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-top">
           <div>
             <span className="eyebrow accent-ink">PERSONAL CLIP</span>
-            <h2 className="modal-title">剪藏 X 推文到本地库</h2>
+            <h2 className="modal-title">剪藏全网好文（抖音 / 淘股吧 / 雪球 / X / 专栏）</h2>
           </div>
           <button type="button" className="icon-btn" onClick={resetAndClose} aria-label="关闭弹窗">×</button>
         </div>
         <p className="modal-sub">
-          粘贴任意 <code>x.com</code> 或 <code>twitter.com</code> 状态链接，自动通过 FxTwitter 抓取正文与互动数；也支持手动录入，仅保存在当前浏览器。
+          支持粘贴抖音口播稿、淘股吧复盘长文、雪球深度贴、公众号或专栏全文（最多 20,000 字，自动按行分段排版）；也可粘贴 <code>x.com</code> 链接一键抓取。所有剪藏永久保存于当前浏览器本地，不随 7 天清理。
         </p>
 
         <form className="modal-form" onSubmit={handleSubmit}>
+          <div className="modal-two-col modal-platform-row">
+            <label className="form-field">
+              <span>来源平台</span>
+              <select
+                className="input"
+                value={platform}
+                onChange={(e) => setPlatform(e.target.value as ClipPlatformKey)}
+              >
+                {CLIP_PLATFORM_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>{opt.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="form-field">
+              <span>归类主题</span>
+              <select className="input" value={topic} onChange={(e) => setTopic(e.target.value)}>
+                {topics.map((t) => (
+                  <option key={t.id} value={t.id}>{t.label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
           <label className="form-field">
-            <span>推文链接</span>
+            <span>{platform === 'x' ? 'X 推文链接（支持一键抓取）' : '原文链接（可选；若粘贴 X 链接也可一键抓取）'}</span>
             <div className="modal-url-row">
               <input
-                type="url"
+                type="text"
+                inputMode="url"
                 className="input"
-                placeholder="https://x.com/morganhousel/status/..."
+                placeholder={platformMeta.urlPlaceholder}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
               />
-              <button type="button" className="btn-soft" onClick={handleFetch} disabled={fetching}>
-                {fetching ? '抓取中…' : '自动抓取'}
+              <button
+                type="button"
+                className="btn-soft"
+                onClick={handleFetch}
+                disabled={fetching || (!parsedX && platform !== 'x')}
+                title={parsedX ? '通过 FxTwitter 自动抓取推文' : '粘贴 x.com / twitter.com 推文链接即可一键抓取'}
+              >
+                {fetching ? '抓取中…' : 'X 一键抓取'}
               </button>
             </div>
           </label>
@@ -201,46 +335,45 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
               <input
                 type="text"
                 className="input"
-                placeholder="例如：@morganhousel"
+                placeholder={platformMeta.authorPlaceholder}
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
               />
             </label>
             <label className="form-field">
-              <span>归类主题</span>
-              <select className="input" value={topic} onChange={(e) => setTopic(e.target.value)}>
-                {topics.map((t) => (
-                  <option key={t.id} value={t.id}>{t.label}</option>
-                ))}
-              </select>
+              <span>标题（留空则自动截取正文前段）</span>
+              <input
+                type="text"
+                className="input"
+                placeholder="一句清晰标题，方便日后检索…"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
             </label>
           </div>
 
           <label className="form-field">
-            <span>标题（留空则自动截取正文前段）</span>
-            <input
-              type="text"
-              className="input"
-              placeholder="一句简洁摘要标题…"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </label>
-
-          <label className="form-field">
-            <span>正文 / 摘录</span>
+            <span>正文 / 口播稿 / 复盘全文</span>
             <textarea
               className="input modal-textarea"
-              rows={5}
-              placeholder="自动抓取后会填充于此，也可直接粘贴推文全文或自己的要点…"
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
+              rows={9}
+              maxLength={MAX_CLIP_CHARS}
+              placeholder="直接粘贴任意长度长文、抖音口播逐字稿或淘股吧复盘笔记，换行会自动排成舒适的精读段落…"
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
             />
+            <div className="modal-clip-hint">
+              <span>自动按行拆分段落，存入个人剪藏后支持字号缩放与宽屏精读。</span>
+              <span className="modal-char-count mono">
+                {charCount.toLocaleString('en-US')} / {MAX_CLIP_CHARS.toLocaleString('en-US')} 字
+                {charCount > 0 ? ` · 约 ${estMinutes} 分钟` : ''}
+              </span>
+            </div>
           </label>
 
           <div className="modal-actions">
             <button type="button" className="btn-soft" onClick={resetAndClose}>取消</button>
-            <button type="submit" className="btn-ink">保存到我的剪藏</button>
+            <button type="submit" className="btn-ink">永久保存到我的剪藏</button>
           </div>
         </form>
       </div>

@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import type { NewsItem, NewsKind, NewsPlatform, NewsSnapshot, UserState } from '../types';
+import type {
+  MasterLibraryArticle,
+  MasterLibraryCategory,
+  NewsItem,
+  NewsKind,
+  NewsPlatform,
+  NewsSnapshot,
+  UserState,
+} from '../types';
 import {
   computeStreak,
   fmtCompact,
@@ -8,6 +16,11 @@ import {
   todayDateKey,
 } from '../format';
 import { exportNotesMarkdown } from '../storage';
+import {
+  MASTER_CATEGORIES,
+  MASTERS_LIBRARY,
+  libraryArticleToReaderData,
+} from '../data/mastersLibrary';
 import { ManualClipModal } from './ManualClipModal';
 
 interface Props {
@@ -20,6 +33,8 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
+type HubTrack = 'daily' | 'library';
+
 const PLATFORM_ORDER: (NewsPlatform | 'all' | 'clips')[] = [
   'all',
   'x',
@@ -28,8 +43,25 @@ const PLATFORM_ORDER: (NewsPlatform | 'all' | 'clips')[] = [
   'blog',
   'hn',
   'wallstreetcn',
+  'douyin',
+  'taoguba',
+  'classic',
   'clips',
 ];
+
+const MASTER_CAT_DISPLAY: Record<MasterLibraryCategory, string> = {
+  legends: '传世大师',
+  cn_masters: '华语实战',
+  modern_wealth: '当代财商与风控',
+};
+
+function isDeepEssay(it: NewsItem): boolean {
+  return (
+    it.kind === 'essay' &&
+    Boolean(it.has_full_article) &&
+    ((it.full_char_count ?? 0) >= 800 || (it.read_minutes ?? 0) >= 3)
+  );
+}
 
 function buildFallbackDaily14d(items: NewsItem[]): { date: string; count: number }[] {
   const counts = new Map<string, number>();
@@ -56,14 +88,20 @@ export function NewsHubTab({
   onSaveClip,
   onToast,
 }: Props) {
+  const [track, setTrack] = useState<HubTrack>('daily');
   const [platform, setPlatform] = useState<NewsPlatform | 'all' | 'clips'>('all');
   const [topic, setTopic] = useState<string>('all');
   const [kind, setKind] = useState<NewsKind | 'all'>('all');
   const [status, setStatus] = useState<'all' | 'unread' | 'fav' | 'noted'>('all');
   const [sortBy, setSortBy] = useState<'score' | 'latest'>('score');
   const [bilingual, setBilingual] = useState(false);
+  const [onlyDeepEssays, setOnlyDeepEssays] = useState(false);
   const [query, setQuery] = useState('');
   const [clipOpen, setClipOpen] = useState(false);
+
+  // Masters Library state
+  const [libCat, setLibCat] = useState<MasterLibraryCategory | 'all'>('all');
+  const [libQuery, setLibQuery] = useState('');
 
   const allItems = useMemo(
     () => [...state.customClips, ...newsSnap.items],
@@ -81,6 +119,11 @@ export function NewsHubTab({
     });
     return map;
   }, [allItems]);
+
+  const deepEssayCount = useMemo(
+    () => allItems.filter(isDeepEssay).length,
+    [allItems],
+  );
 
   const streakDays = useMemo(() => computeStreak(state.streakDates), [state.streakDates]);
   const hasReadToday = state.streakDates.includes(todayDateKey());
@@ -104,6 +147,7 @@ export function NewsHubTab({
       }
       if (topic !== 'all' && it.topic !== topic) return false;
       if (kind !== 'all' && it.kind !== kind) return false;
+      if (onlyDeepEssays && !isDeepEssay(it)) return false;
       if (status === 'unread' && readSet.has(it.id)) return false;
       if (status === 'fav' && !favSet.has(it.id)) return false;
       if (status === 'noted' && !(state.notesById[it.id] || '').trim()) return false;
@@ -118,10 +162,46 @@ export function NewsHubTab({
         ? b.published_at.localeCompare(a.published_at)
         : b.quality_score - a.quality_score || b.published_at.localeCompare(a.published_at),
     );
-  }, [allItems, platform, topic, kind, status, sortBy, query, readSet, favSet, state.notesById]);
+  }, [allItems, platform, topic, kind, onlyDeepEssays, status, sortBy, query, readSet, favSet, state.notesById]);
+
+  const libCatCounts = useMemo(() => {
+    const map: Record<string, number> = { all: MASTERS_LIBRARY.length };
+    MASTERS_LIBRARY.forEach((art) => {
+      map[art.category] = (map[art.category] || 0) + 1;
+    });
+    return map;
+  }, []);
+
+  const libReadCount = useMemo(
+    () => MASTERS_LIBRARY.filter((a) => readSet.has(`lib-${a.id}`)).length,
+    [readSet],
+  );
+
+  const filteredLibrary = useMemo(() => {
+    const q = libQuery.trim().toLowerCase();
+    return MASTERS_LIBRARY.filter((art) => {
+      if (libCat !== 'all' && art.category !== libCat) return false;
+      if (q) {
+        const hay = `${art.author} ${art.era} ${art.title} ${art.subtitle} ${art.takeaways.join(' ')} ${art.tags.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [libCat, libQuery]);
+
+  const activeLibCatMeta = useMemo(
+    () => (libCat === 'all' ? null : MASTER_CATEGORIES.find((c) => c.id === libCat) || null),
+    [libCat],
+  );
+
+  const handleOpenMaster = (art: MasterLibraryArticle) => {
+    const { item } = libraryArticleToReaderData(art);
+    onOpenNews(item);
+  };
 
   const onExport = () => {
-    const md = exportNotesMarkdown(newsSnap.items, state);
+    const libItems = MASTERS_LIBRARY.map((a) => libraryArticleToReaderData(a).item);
+    const md = exportNotesMarkdown([...newsSnap.items, ...libItems], state);
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -139,17 +219,41 @@ export function NewsHubTab({
             <span className="eyebrow">INTELLIGENCE DESK</span>
             <h1 className="page-title">全网精选</h1>
             <p className="page-deck">
-              精选全球估值、资产配置、行为金融与宏观长文（Damodaran / HumbleDollar / Monevator / Ben Felix 等），严格过滤雪球短线喊单、水帖与广告；英文内容自动中译并支持原文对照。
+              每日深度精选滚动更新全球估值、配置与周期长文，严格去水；常驻大师文库收录 12 篇跨时代原创精读，永久保存不随 7 天清理。
             </p>
           </div>
           <div className="page-header-actions">
             <button type="button" className="btn-ink" onClick={() => setClipOpen(true)}>
-              剪藏 X 推文
+              剪藏全网好文
             </button>
             <button type="button" className="btn-soft" onClick={onExport}>
               导出笔记
             </button>
           </div>
+        </div>
+
+        {/* Dual-track switcher: Daily Digest vs Permanent Masters Library */}
+        <div className="news-track-switch" role="tablist" aria-label="精选阅读模式">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={track === 'daily'}
+            className={`news-track-btn ${track === 'daily' ? 'active' : ''}`}
+            onClick={() => setTrack('daily')}
+          >
+            每日深度精选
+            <span className="news-track-count mono">{allItems.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={track === 'library'}
+            className={`news-track-btn ${track === 'library' ? 'active' : ''}`}
+            onClick={() => setTrack('library')}
+          >
+            大师文库与实战语录（常驻精读）
+            <span className="news-track-count mono">{MASTERS_LIBRARY.length}</span>
+          </button>
         </div>
 
         {/* Quiet inline reading stats + monochrome 14d histogram */}
@@ -184,172 +288,317 @@ export function NewsHubTab({
         </div>
       </section>
 
-      {/* Clean hairline filter strip */}
-      <section className="filter-ledger">
-        <div className="filter-row">
-          <span className="filter-label">信源</span>
-          <div className="text-tabs">
-            {PLATFORM_ORDER.map((p) => {
-              const count =
-                p === 'all'
-                  ? allItems.length
-                  : p === 'clips'
-                  ? state.customClips.length
-                  : platformCounts[p] || 0;
-              if (p !== 'all' && p !== 'clips' && count === 0 && platform !== p) return null;
-              const label = p === 'all' ? '全部' : p === 'clips' ? '剪藏' : platformLabel(p);
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  className={`text-tab ${platform === p ? 'active' : ''}`}
-                  onClick={() => setPlatform(p)}
-                >
-                  {label} <span className="mono muted-sm">{count}</span>
+      {track === 'daily' ? (
+        <>
+          {/* Clean hairline filter strip */}
+          <section className="filter-ledger">
+            <div className="filter-row">
+              <span className="filter-label">信源</span>
+              <div className="text-tabs">
+                {PLATFORM_ORDER.map((p) => {
+                  const count =
+                    p === 'all'
+                      ? allItems.length
+                      : p === 'clips'
+                      ? state.customClips.length
+                      : platformCounts[p] || 0;
+                  if (p !== 'all' && p !== 'clips' && count === 0 && platform !== p) return null;
+                  const label = p === 'all' ? '全部' : p === 'clips' ? '剪藏' : platformLabel(p);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`text-tab ${platform === p ? 'active' : ''}`}
+                      onClick={() => setPlatform(p)}
+                    >
+                      {label} <span className="mono muted-sm">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="filter-row">
+              <span className="filter-label">主题</span>
+              <div className="text-tabs">
+                <button type="button" className={`text-tab ${topic === 'all' ? 'active' : ''}`} onClick={() => setTopic('all')}>
+                  全部
                 </button>
-              );
-            })}
-          </div>
-        </div>
+                {newsSnap.topics.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`text-tab ${topic === t.id ? 'active' : ''}`}
+                    onClick={() => setTopic(t.id)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        <div className="filter-row">
-          <span className="filter-label">主题</span>
-          <div className="text-tabs">
-            <button type="button" className={`text-tab ${topic === 'all' ? 'active' : ''}`} onClick={() => setTopic('all')}>
-              全部
-            </button>
-            {newsSnap.topics.map((t) => (
+            <div className="filter-bar">
+              <input
+                type="search"
+                className="input"
+                placeholder="搜索标题、作者、关键词…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <select className="input" value={kind} onChange={(e) => setKind(e.target.value as NewsKind | 'all')} aria-label="内容形式">
+                <option value="all">全部形式</option>
+                <option value="video">YouTube 视频</option>
+                <option value="community">雪球 / X 社区</option>
+                <option value="essay">深度长文</option>
+                <option value="flash">宏观快讯</option>
+              </select>
+              <select className="input" value={status} onChange={(e) => setStatus(e.target.value as 'all' | 'unread' | 'fav' | 'noted')} aria-label="阅读状态">
+                <option value="all">全部状态</option>
+                <option value="unread">未读</option>
+                <option value="fav">已收藏</option>
+                <option value="noted">有笔记</option>
+              </select>
+              <select className="input" value={sortBy} onChange={(e) => setSortBy(e.target.value as 'score' | 'latest')} aria-label="排序">
+                <option value="score">质量优先</option>
+                <option value="latest">最新发布</option>
+              </select>
               <button
-                key={t.id}
                 type="button"
-                className={`text-tab ${topic === t.id ? 'active' : ''}`}
-                onClick={() => setTopic(t.id)}
+                className={`btn-soft ${bilingual ? 'is-ok' : ''}`}
+                onClick={() => setBilingual((v) => !v)}
               >
-                {t.label}
+                {bilingual ? '中英双语' : '仅看中文'}
               </button>
-            ))}
-          </div>
-        </div>
+            </div>
 
-        <div className="filter-bar">
-          <input
-            type="search"
-            className="input"
-            placeholder="搜索标题、作者、关键词…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <select className="input" value={kind} onChange={(e) => setKind(e.target.value as NewsKind | 'all')} aria-label="内容形式">
-            <option value="all">全部形式</option>
-            <option value="video">YouTube 视频</option>
-            <option value="community">雪球 / X 社区</option>
-            <option value="essay">深度长文</option>
-            <option value="flash">宏观快讯</option>
-          </select>
-          <select className="input" value={status} onChange={(e) => setStatus(e.target.value as 'all' | 'unread' | 'fav' | 'noted')} aria-label="阅读状态">
-            <option value="all">全部状态</option>
-            <option value="unread">未读</option>
-            <option value="fav">已收藏</option>
-            <option value="noted">有笔记</option>
-          </select>
-          <select className="input" value={sortBy} onChange={(e) => setSortBy(e.target.value as 'score' | 'latest')} aria-label="排序">
-            <option value="score">质量优先</option>
-            <option value="latest">最新发布</option>
-          </select>
-          <button
-            type="button"
-            className={`btn-soft ${bilingual ? 'is-ok' : ''}`}
-            onClick={() => setBilingual((v) => !v)}
-          >
-            {bilingual ? '中英双语' : '仅看中文'}
-          </button>
-        </div>
+            <div className="filter-bar-clean">
+              <div className="filter-count mono">
+                共 {filtered.length} 条结果 · 更新于 {newsSnap.meta.latest_date}
+              </div>
+              <button
+                type="button"
+                className={`btn-soft news-essay-toggle ${onlyDeepEssays ? 'is-ok' : ''}`}
+                aria-pressed={onlyDeepEssays}
+                onClick={() => setOnlyDeepEssays((v) => !v)}
+              >
+                {onlyDeepEssays ? '✓ 只看深度长文' : '只看深度长文'}
+                <span className="mono muted-sm"> {deepEssayCount}</span>
+              </button>
+            </div>
+          </section>
 
-        <div className="filter-count mono">
-          共 {filtered.length} 条结果 · 更新于 {newsSnap.meta.latest_date}
-        </div>
-      </section>
+          {filtered.length === 0 ? (
+            <div className="empty-box">没有匹配的内容，试试清空关键词或切换筛选条件。</div>
+          ) : (
+            <div className="news-editorial-grid">
+              {filtered.slice(0, 96).map((it) => {
+                const tp = topicMap.get(it.topic);
+                const isRead = readSet.has(it.id);
+                const isFav = favSet.has(it.id);
+                const isClip = it.id.startsWith('clip-');
+                const eng = it.engagement;
+                const sourceBadge = isClip
+                  ? `个人剪藏 · ${platformLabel(it.platform)}`
+                  : platformLabel(it.platform);
+                return (
+                  <article key={it.id} className={`ed-card ${isRead ? 'is-read' : ''}`} onClick={() => onOpenNews(it)}>
+                    {it.thumbnail && (
+                      <div className="story-thumb">
+                        <img src={it.thumbnail} alt={it.title_zh || it.title} loading="lazy" />
+                        <span className="thumb-tag">VIDEO</span>
+                      </div>
+                    )}
 
-      {filtered.length === 0 ? (
-        <div className="empty-box">没有匹配的内容，试试清空关键词或切换筛选条件。</div>
+                    <div className="story-eyebrow-row">
+                      <span className="accent-ink">{sourceBadge}</span>
+                      {tp && (
+                        <>
+                          <span className="sep">/</span>
+                          <span>{tp.label}</span>
+                        </>
+                      )}
+                      {!it.thumbnail && (
+                        <>
+                          <span className="sep">/</span>
+                          <span>{kindLabel(it.kind)}</span>
+                        </>
+                      )}
+                      {it.read_minutes ? (
+                        <>
+                          <span className="sep">/</span>
+                          <span className="mono">{it.read_minutes}m</span>
+                        </>
+                      ) : null}
+                      {it.has_full_article && (isClip || !it.full_expires_at || it.full_expires_at >= todayDateKey()) && (
+                        <>
+                          <span className="sep">/</span>
+                          <span className="full-tag">{isClip ? '本地永久' : '站内全文'}</span>
+                        </>
+                      )}
+                    </div>
+
+                    <h3 className="ed-card-title">{it.title_zh || it.title}</h3>
+                    {bilingual && it.title_zh && it.title_zh !== it.title && (
+                      <div className="orig-sub">{it.title}</div>
+                    )}
+                    <p className="ed-card-excerpt clamp-3">{it.summary_zh || it.summary}</p>
+
+                    <div className="ed-card-foot">
+                      <span className="meta-ellipsis">
+                        {it.author} · <span className="mono">{it.published_date}</span>
+                        {eng?.points ? <span className="mono"> · {fmtCompact(eng.points)} 分</span> : null}
+                        {eng?.likes ? <span className="mono"> · {fmtCompact(eng.likes)} 赞</span> : null}
+                      </span>
+                      <div className="card-mini-actions">
+                        <button
+                          type="button"
+                          className={`text-action-btn ${isRead ? 'is-active' : ''}`}
+                          onClick={(e) => { e.stopPropagation(); onToggleRead(it.id); }}
+                        >
+                          {isRead ? '已读' : '标读'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`text-action-btn ${isFav ? 'is-accent' : ''}`}
+                          onClick={(e) => { e.stopPropagation(); onToggleFav(it.id); }}
+                        >
+                          {isFav ? '已藏' : '收藏'}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       ) : (
-        <div className="news-editorial-grid">
-          {filtered.slice(0, 96).map((it) => {
-            const tp = topicMap.get(it.topic);
-            const isRead = readSet.has(it.id);
-            const isFav = favSet.has(it.id);
-            const isClip = it.id.startsWith('clip-');
-            const eng = it.engagement;
-            return (
-              <article key={it.id} className={`ed-card ${isRead ? 'is-read' : ''}`} onClick={() => onOpenNews(it)}>
-                {it.thumbnail && (
-                  <div className="story-thumb">
-                    <img src={it.thumbnail} alt={it.title_zh || it.title} loading="lazy" />
-                    <span className="thumb-tag">VIDEO</span>
-                  </div>
-                )}
+        <>
+          {/* Permanent Masters Library Filter Ledger */}
+          <section className="filter-ledger master-filter-ledger">
+            <div className="filter-row">
+              <span className="filter-label">分类</span>
+              <div className="text-tabs">
+                <button
+                  type="button"
+                  className={`text-tab ${libCat === 'all' ? 'active' : ''}`}
+                  onClick={() => setLibCat('all')}
+                >
+                  全部 <span className="mono muted-sm">{libCatCounts.all}</span>
+                </button>
+                {MASTER_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`text-tab ${libCat === cat.id ? 'active' : ''}`}
+                    onClick={() => setLibCat(cat.id)}
+                  >
+                    {MASTER_CAT_DISPLAY[cat.id] || cat.label}{' '}
+                    <span className="mono muted-sm">{libCatCounts[cat.id] || 0}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                <div className="story-eyebrow-row">
-                  <span className="accent-ink">{isClip ? '个人剪藏' : platformLabel(it.platform)}</span>
-                  {tp && (
-                    <>
-                      <span className="sep">/</span>
-                      <span>{tp.label}</span>
-                    </>
-                  )}
-                  {!it.thumbnail && (
-                    <>
-                      <span className="sep">/</span>
-                      <span>{kindLabel(it.kind)}</span>
-                    </>
-                  )}
-                  {it.read_minutes ? (
-                    <>
-                      <span className="sep">/</span>
-                      <span className="mono">{it.read_minutes}m</span>
-                    </>
-                  ) : null}
-                  {it.has_full_article && (!it.full_expires_at || it.full_expires_at >= todayDateKey()) && (
-                    <>
-                      <span className="sep">/</span>
-                      <span className="full-tag">站内全文</span>
-                    </>
-                  )}
-                </div>
+            {activeLibCatMeta && (
+              <p className="master-cat-desc">{activeLibCatMeta.desc}</p>
+            )}
 
-                <h3 className="ed-card-title">{it.title_zh || it.title}</h3>
-                {bilingual && it.title_zh && it.title_zh !== it.title && (
-                  <div className="orig-sub">{it.title}</div>
-                )}
-                <p className="ed-card-excerpt clamp-3">{it.summary_zh || it.summary}</p>
+            <div className="filter-bar-clean">
+              <input
+                type="search"
+                className="input search-sm"
+                placeholder="搜索大师、标题、要点或标签…"
+                value={libQuery}
+                onChange={(e) => setLibQuery(e.target.value)}
+                aria-label="搜索大师文库"
+              />
+              <div className="filter-count mono">
+                共 {filteredLibrary.length} 篇常驻精读 · 已读 {libReadCount} / {MASTERS_LIBRARY.length} · 永久保存
+              </div>
+            </div>
+          </section>
 
-                <div className="ed-card-foot">
-                  <span className="meta-ellipsis">
-                    {it.author} · <span className="mono">{it.published_date}</span>
-                    {eng?.points ? <span className="mono"> · {fmtCompact(eng.points)} 分</span> : null}
-                    {eng?.likes ? <span className="mono"> · {fmtCompact(eng.likes)} 赞</span> : null}
-                  </span>
-                  <div className="card-mini-actions">
-                    <button
-                      type="button"
-                      className={`text-action-btn ${isRead ? 'is-active' : ''}`}
-                      onClick={(e) => { e.stopPropagation(); onToggleRead(it.id); }}
-                    >
-                      {isRead ? '已读' : '标读'}
-                    </button>
-                    <button
-                      type="button"
-                      className={`text-action-btn ${isFav ? 'is-accent' : ''}`}
-                      onClick={(e) => { e.stopPropagation(); onToggleFav(it.id); }}
-                    >
-                      {isFav ? '已藏' : '收藏'}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+          {filteredLibrary.length === 0 ? (
+            <div className="empty-box">没有匹配的大师文库文章，试试清空关键词或切换分类。</div>
+          ) : (
+            <div className="master-grid">
+              {filteredLibrary.map((art) => {
+                const stableId = `lib-${art.id}`;
+                const isRead = readSet.has(stableId);
+                const isFav = favSet.has(stableId);
+                const catLabel = MASTER_CAT_DISPLAY[art.category] || art.category;
+                return (
+                  <article
+                    key={art.id}
+                    className={`ed-card master-card ${isRead ? 'is-read' : ''}`}
+                    onClick={() => handleOpenMaster(art)}
+                  >
+                    <div className="story-eyebrow-row master-card-head">
+                      <span className="accent-ink">{catLabel}</span>
+                      <span className="sep">/</span>
+                      <span className="mono">{art.read_minutes} 分钟精读</span>
+                      <span className="sep">/</span>
+                      <span className="full-tag master-perm-tag">常驻</span>
+                      {art.risk_note && (
+                        <span className="master-risk-badge" title={art.risk_note}>
+                          冷静提示
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="master-card-author">
+                      <strong>{art.author}</strong>
+                      <span className="sep">·</span>
+                      <span className="mono muted-sm">{art.era}</span>
+                    </div>
+
+                    <h3 className="ed-card-title master-card-title">{art.title}</h3>
+                    <p className="master-card-subtitle">{art.subtitle}</p>
+
+                    {art.takeaways.length > 0 && (
+                      <ul className="master-card-takeaways">
+                        {art.takeaways.slice(0, 2).map((tk, idx) => (
+                          <li key={idx}>{tk}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {art.tags.length > 0 && (
+                      <div className="master-card-tags">
+                        {art.tags.map((tag) => (
+                          <span key={tag} className="master-tag">{tag}</span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="ed-card-foot">
+                      <span className="meta-ellipsis mono muted-sm">
+                        打开站内永久全文 →
+                      </span>
+                      <div className="card-mini-actions">
+                        <button
+                          type="button"
+                          className={`text-action-btn ${isRead ? 'is-active' : ''}`}
+                          onClick={(e) => { e.stopPropagation(); onToggleRead(stableId); }}
+                        >
+                          {isRead ? '已读' : '标读'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`text-action-btn ${isFav ? 'is-accent' : ''}`}
+                          onClick={(e) => { e.stopPropagation(); onToggleFav(stableId); }}
+                        >
+                          {isFav ? '已藏' : '收藏'}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       <ManualClipModal

@@ -3,6 +3,7 @@ import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapsho
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
 import { inferIsEtf, inferSecid } from './services/eastmoney';
+import { MASTERS_LIBRARY, libraryArticleToReaderData } from './data/mastersLibrary';
 import { OverviewTab } from './components/OverviewTab';
 import { ChartTerminalTab } from './components/ChartTerminalTab';
 import { NewsHubTab } from './components/NewsHubTab';
@@ -159,7 +160,7 @@ export default function App() {
       favNewsIds: s.favNewsIds.includes(item.id) ? s.favNewsIds : [...s.favNewsIds, item.id],
       streakDates: markStreakToday(s.streakDates),
     }));
-    showToast('已保存 X 推文剪藏');
+    showToast(`已保存剪藏（${item.source_name.replace('我的剪藏 · ', '')}）· 本地永久可读`);
   };
 
   const deleteCustomClip = (id: string) => {
@@ -245,6 +246,13 @@ export default function App() {
 
   const setMasterStyle = (pref: MasterStylePref) =>
     setState((s) => ({ ...s, masterStylePref: pref }));
+
+  const activePreloadedFull = useMemo(() => {
+    if (!activeNews || !activeNews.id.startsWith('lib-')) return null;
+    const rawId = activeNews.id.slice(4);
+    const matched = MASTERS_LIBRARY.find((a) => a.id === rawId);
+    return matched ? libraryArticleToReaderData(matched).full : null;
+  }, [activeNews]);
 
   const tickerItems = useMemo(() => {
     if (!globalSnap) return [];
@@ -467,6 +475,7 @@ export default function App() {
         isRead={activeNews ? state.readNewsIds.includes(activeNews.id) : false}
         isFav={activeNews ? state.favNewsIds.includes(activeNews.id) : false}
         note={activeNews ? state.notesById[activeNews.id] || '' : ''}
+        preloadedFull={activePreloadedFull}
         onClose={() => setActiveNews(null)}
         onToggleRead={toggleReadNews}
         onToggleFav={toggleFavNews}
