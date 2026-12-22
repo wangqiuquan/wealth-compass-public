@@ -47,13 +47,13 @@ jobs:
 
       - name: Commit updated snapshots if changed
         run: |
-          if git diff --quiet public/data/global-snapshot.json public/data/news-snapshot.json; then
+          if [ -z "$(git status --porcelain public/data/global-snapshot.json public/data/news-snapshot.json public/data/articles)" ]; then
             echo "Snapshots unchanged; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/global-snapshot.json public/data/news-snapshot.json
+          git add -A public/data/global-snapshot.json public/data/news-snapshot.json public/data/articles
           DATE_STR=$(python -c "import json; print(json.load(open('public/data/global-snapshot.json'))['meta']['latest_date'])")
           git commit -m "data: update wealth compass snapshots (${DATE_STR})"
           git push

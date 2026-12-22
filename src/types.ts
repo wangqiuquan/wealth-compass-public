@@ -282,6 +282,23 @@ export interface NewsItem {
   takeaways_zh?: string[];
   engagement?: NewsEngagement;
   read_minutes?: number;
+  has_full_article?: boolean;
+  full_expires_at?: string;
+}
+
+export interface FullArticlePayload {
+  id: string;
+  url: string;
+  lang: 'zh' | 'en';
+  published_date: string;
+  expires_date: string;
+  source_name: string;
+  title: string;
+  title_zh?: string;
+  paragraphs: string[];
+  paragraphs_zh?: string[];
+  char_count: number;
+  is_truncated?: boolean;
 }
 
 export interface NewsSnapshot {

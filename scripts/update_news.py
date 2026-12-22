@@ -38,9 +38,12 @@ import httpx
 APP_ROOT = Path(__file__).resolve().parents[1]
 SOURCES_PATH = APP_ROOT / "scripts" / "sources.json"
 OUTPUT_PATH = APP_ROOT / "public" / "data" / "news-snapshot.json"
+ARTICLES_DIR = APP_ROOT / "public" / "data" / "articles"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 RETENTION_DAYS = 90
+FULL_ARTICLE_RETENTION_DAYS = 7
+MAX_FULL_ARTICLE_CHARS = 12000
 MAX_ITEMS = 600
 MAX_FX_ENRICH = 10
 _GTRANS_URL = "https://translate.googleapis.com/translate_a/single"
@@ -972,6 +975,342 @@ def _translate_one(it: dict[str, Any], client: httpx.Client) -> bool:
     return bool(it.get("title_zh") or it.get("summary_zh"))
 
 
+_ARTICLE_NOISE_RE = re.compile(
+    r"(subscribe to|sign up for|leave a comment|filed under|share this|cookie policy|"
+    r"all rights reserved|privacy policy|terms of service|click here to|follow us on|"
+    r"read more at|related posts|post navigation|previous post|next post|"
+    r"add your comment|join our newsletter|get our free|this post may contain affiliate|"
+    r"the post .+ appeared first on|copyright \xa9|©\s*20\d{2}|"
+    r"advertisement|sponsored content|support our work|buy me a coffee|"
+    r"reply to|posted in|tagged with|you must be logged in|"
+    r"订阅我们|版权所有|点击关注|免责声明：本文仅)",
+    flags=re.IGNORECASE,
+)
+
+
+def _strip_noise_containers(raw_html: str) -> str:
+    cleaned = html.unescape(raw_html or "")
+    for tag in ("script", "style", "noscript", "svg", "iframe", "nav", "footer", "aside", "header", "form"):
+        cleaned = re.sub(rf"<{tag}\b[^>]*>.*?</{tag}>", " ", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    # Remove HTML comments
+    cleaned = re.sub(r"<!--.*?-->", " ", cleaned, flags=re.DOTALL)
+    return cleaned
+
+
+def _locate_article_body_html(cleaned_html: str) -> str:
+    patterns = (
+        r"<article\b[^>]*>(.*?)</article>",
+        r"<div\b[^>]*class=[\"'][^\"']*\b(?:entry-content|post-content|article-content|article-body|post-body|bbp-reply-content|body\s+markup|single-content|story-body)\b[^\"']*[\"'][^>]*>(.*?)</div>",
+        r"<main\b[^>]*>(.*?)</main>",
+    )
+    best = ""
+    for pat in patterns:
+        matches = re.findall(pat, cleaned_html, flags=re.IGNORECASE | re.DOTALL)
+        if matches:
+            cand = max(matches, key=lambda x: len(_TAG_RE.sub("", x)))
+            if len(_TAG_RE.sub("", cand).strip()) >= 220:
+                best = cand
+                break
+    return best if best else cleaned_html
+
+
+def extract_paragraphs_from_html(raw_html: str, max_chars: int = MAX_FULL_ARTICLE_CHARS) -> tuple[list[str], bool]:
+    if not raw_html or not raw_html.strip():
+        return [], False
+    # If input looks like plain text (no HTML tags), split on newlines cleanly
+    if "<" not in raw_html or ">" not in raw_html:
+        raw_lines = [_SPACE_RE.sub(" ", ln).strip() for ln in raw_html.splitlines()]
+        paras: list[str] = []
+        total = 0
+        truncated = False
+        for ln in raw_lines:
+            if len(ln) < 18 or _ARTICLE_NOISE_RE.search(ln):
+                continue
+            if paras and paras[-1] == ln:
+                continue
+            if total + len(ln) > max_chars and paras:
+                truncated = True
+                break
+            paras.append(ln)
+            total += len(ln)
+        return paras, truncated
+
+    cleaned = _strip_noise_containers(raw_html)
+    scope = _locate_article_body_html(cleaned)
+    blocks = re.findall(r"<(h[2-4]|p|li|blockquote)\b[^>]*>(.*?)</\1>", scope, flags=re.IGNORECASE | re.DOTALL)
+
+    paras: list[str] = []
+    seen_recent: set[str] = set()
+    total = 0
+    truncated = False
+
+    if blocks:
+        for tag, inner in blocks:
+            txt = _TAG_RE.sub(" ", inner)
+            txt = _SPACE_RE.sub(" ", html.unescape(txt)).strip()
+            t_low = tag.lower()
+            min_len = 6 if t_low.startswith("h") else 18
+            if len(txt) < min_len:
+                continue
+            # Drop URL-only lines
+            if len(_URL_RE.sub("", txt).strip()) < min_len:
+                continue
+            if _ARTICLE_NOISE_RE.search(txt) and len(txt) < 220:
+                continue
+            norm = txt.lower()[:120]
+            if norm in seen_recent:
+                continue
+            seen_recent.add(norm)
+            if t_low == "li" and not txt.startswith(("•", "-", "·")):
+                txt = f"• {txt}"
+            if total + len(txt) > max_chars and paras:
+                truncated = True
+                break
+            paras.append(txt)
+            total += len(txt)
+    else:
+        plain = strip_html(scope)
+        for ln in plain.splitlines():
+            s = ln.strip()
+            if len(s) < 18 or _ARTICLE_NOISE_RE.search(s):
+                continue
+            if paras and paras[-1] == s:
+                continue
+            if total + len(s) > max_chars and paras:
+                truncated = True
+                break
+            paras.append(s)
+            total += len(s)
+
+    return paras, truncated
+
+
+def fetch_article_paragraphs_from_web(client: httpx.Client, url: str) -> tuple[list[str], bool]:
+    host = urlparse(url).netloc.lower()
+    if any(skip in host for skip in ("youtube.com", "youtu.be", "x.com", "twitter.com", "xueqiu.com", "wallstreetcn.com")):
+        return [], False
+    try:
+        r = client.get(url, timeout=10.0, follow_redirects=True)
+        if r.status_code != 200 or "text/html" not in r.headers.get("content-type", "").lower():
+            return [], False
+        text = r.text
+        # Quick bailout on obvious bot / login walls
+        low_head = text[:4000].lower()
+        if any(w in low_head for w in ("cf-browser-verification", "just a moment...", "captcha", "enable javascript and cookies")):
+            return [], False
+        return extract_paragraphs_from_html(text)
+    except Exception:  # noqa: BLE001
+        return [], False
+
+
+def translate_paragraphs_zh(client: httpx.Client, paragraphs: list[str]) -> list[str]:
+    if not paragraphs:
+        return []
+    out_all: list[str] = []
+    batches: list[list[str]] = []
+    cur: list[str] = []
+    cur_len = 0
+    for p in paragraphs:
+        if cur and cur_len + len(p) + len(_TRANS_SEP) > 1350:
+            batches.append(cur)
+            cur = []
+            cur_len = 0
+        cur.append(p)
+        cur_len += len(p) + len(_TRANS_SEP)
+    if cur:
+        batches.append(cur)
+
+    for batch in batches:
+        packed = _TRANS_SEP.join(batch)
+        translated = translate_text_zh(client, packed, max_chunk=1450)
+        if translated:
+            segs = [s.strip() for s in _TRANS_SEP_RE.split(translated)]
+            if len(segs) == len(batch) and all(segs):
+                out_all.extend(segs)
+                continue
+        # Fallback: translate paragraph by paragraph to preserve strict 1-to-1 alignment
+        for p in batch:
+            t = translate_text_zh(client, p, max_chunk=1200)
+            if not t:
+                return []
+            out_all.append(t)
+    return out_all if len(out_all) == len(paragraphs) else []
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _hydrate_one_article(
+    it: dict[str, Any],
+    raw_html: str,
+    expires_date: str,
+    client: httpx.Client,
+) -> tuple[str, bool, bool]:
+    """Return (id, ok, is_new_hydration)."""
+    iid = str(it.get("id") or "")
+    art_path = ARTICLES_DIR / f"{iid}.json"
+    lang = str(it.get("lang") or "en")
+
+    # 1. Reuse existing valid cached article JSON with zero network cost
+    if art_path.exists():
+        try:
+            old = json.loads(art_path.read_text(encoding="utf-8"))
+            paras = old.get("paragraphs") or []
+            paras_zh = old.get("paragraphs_zh") or []
+            zh_ok = (lang != "en") or (bool(paras_zh) and len(paras_zh) == len(paras))
+            if paras and zh_ok:
+                if old.get("expires_date") != expires_date:
+                    old["expires_date"] = expires_date
+                    _write_json_atomic(art_path, old)
+                it["has_full_article"] = True
+                it["full_expires_at"] = expires_date
+                char_cnt = int(old.get("char_count") or sum(len(x) for x in paras))
+                if char_cnt > 400:
+                    it["read_minutes"] = max(1, min(30, math.ceil(char_cnt / (380 if lang == "zh" else 1100))))
+                return iid, True, False
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    # 2. Extract paragraphs from RSS full HTML first, then web fallback if short essay
+    paras, truncated = extract_paragraphs_from_html(raw_html)
+    rss_len = sum(len(x) for x in paras)
+    if it.get("kind") == "essay" and rss_len < 1200 and it.get("url"):
+        web_paras, web_trunc = fetch_article_paragraphs_from_web(client, str(it["url"]))
+        web_len = sum(len(x) for x in web_paras)
+        if web_len > max(rss_len * 1.25, 450):
+            paras, truncated = web_paras, web_trunc
+
+    if not paras:
+        fallback_txt = str(it.get("body_excerpt") or it.get("summary") or "").strip()
+        paras, truncated = extract_paragraphs_from_html(fallback_txt)
+    if not paras:
+        it["has_full_article"] = False
+        it.pop("full_expires_at", None)
+        return iid, False, False
+
+    paras_zh: list[str] = []
+    if lang == "en":
+        paras_zh = translate_paragraphs_zh(client, paras)
+        if not paras_zh:
+            # Keep has_full_article False if translation failed; retries next run
+            it["has_full_article"] = False
+            it.pop("full_expires_at", None)
+            return iid, False, False
+
+    char_count = sum(len(x) for x in paras)
+    payload: dict[str, Any] = {
+        "id": iid,
+        "url": str(it.get("url") or ""),
+        "lang": lang,
+        "published_date": str(it.get("published_date") or ""),
+        "expires_date": expires_date,
+        "source_name": str(it.get("source_name") or ""),
+        "title": str(it.get("title") or ""),
+        "title_zh": str(it.get("title_zh") or ""),
+        "paragraphs": paras,
+        "char_count": char_count,
+        "is_truncated": truncated,
+    }
+    if paras_zh:
+        payload["paragraphs_zh"] = paras_zh
+
+    _write_json_atomic(art_path, payload)
+    it["has_full_article"] = True
+    it["full_expires_at"] = expires_date
+    it["read_minutes"] = max(1, min(30, math.ceil(char_count / (380 if lang == "zh" else 1100))))
+    return iid, True, True
+
+
+def sync_full_articles(
+    client: httpx.Client,
+    items: list[dict[str, Any]],
+    raw_full_by_id: dict[str, str],
+    *,
+    now: datetime,
+    max_workers: int = 4,
+    time_budget_seconds: float = 240.0,
+) -> dict[str, int]:
+    """Hydrate 7-day rolling full-text articles and purge expired JSON files."""
+    ARTICLES_DIR.mkdir(parents=True, exist_ok=True)
+    full_cutoff = now - timedelta(days=FULL_ARTICLE_RETENTION_DAYS)
+
+    candidates: list[tuple[dict[str, Any], str]] = []
+    for it in items:
+        pub_dt = parse_dt(it.get("published_at"), fallback=now)
+        kind = str(it.get("kind") or "")
+        if kind == "video" or pub_dt < full_cutoff:
+            it["has_full_article"] = False
+            it.pop("full_expires_at", None)
+            continue
+        expires_date = (pub_dt.astimezone(BEIJING_TZ).date() + timedelta(days=FULL_ARTICLE_RETENTION_DAYS)).isoformat()
+        candidates.append((it, expires_date))
+
+    active_ids: set[str] = set()
+    newly_hydrated = 0
+    t0 = time.monotonic()
+
+    # Fast path: reuse already cached files synchronously first
+    to_fetch: list[tuple[dict[str, Any], str]] = []
+    for it, exp in candidates:
+        iid = str(it.get("id") or "")
+        art_path = ARTICLES_DIR / f"{iid}.json"
+        if art_path.exists():
+            _, ok, is_new = _hydrate_one_article(it, raw_full_by_id.get(iid, ""), exp, client)
+            if ok:
+                active_ids.add(iid)
+                if is_new:
+                    newly_hydrated += 1
+                continue
+        to_fetch.append((it, exp))
+
+    if to_fetch:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = [
+                pool.submit(_hydrate_one_article, it, raw_full_by_id.get(str(it.get("id") or ""), ""), exp, client)
+                for it, exp in to_fetch
+            ]
+            for i, fut in enumerate(as_completed(futs), 1):
+                try:
+                    iid, ok, is_new = fut.result()
+                    if ok:
+                        active_ids.add(iid)
+                    if is_new:
+                        newly_hydrated += 1
+                except Exception:  # noqa: BLE001
+                    pass
+                if i % 5 == 0 or i == len(to_fetch):
+                    print(f"[FULL_ARTICLES] {i}/{len(to_fetch)} processed (new={newly_hydrated}, {time.monotonic() - t0:.1f}s)", flush=True)
+                if time.monotonic() - t0 > time_budget_seconds:
+                    print(f"[FULL_ARTICLES] Time budget reached ({time_budget_seconds:.0f}s); remaining retry next run.", flush=True)
+                    for rem in futs:
+                        rem.cancel()
+                    break
+
+    # Garbage collect expired or removed article JSON files
+    deleted = 0
+    total_bytes = 0
+    for p in ARTICLES_DIR.glob("*.json"):
+        if p.stem not in active_ids:
+            try:
+                p.unlink()
+                deleted += 1
+            except OSError:
+                pass
+        else:
+            total_bytes += p.stat().st_size
+
+    return {
+        "active": len(active_ids),
+        "new": newly_hydrated,
+        "deleted": deleted,
+        "total_kb": round(total_bytes / 1024.0, 1),
+    }
+
+
 def translate_english_items(
     client: httpx.Client,
     items: list[dict[str, Any]],
@@ -1322,6 +1661,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
                     raw.append({
                         "title": title,
                         "body": clean_body,
+                        "_raw_full_html": str(e.get("body") or clean_body),
                         "url": e["url"],
                         "author": e.get("author") or xq["name"],
                         "source_name": xq["name"],
@@ -1384,6 +1724,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
                     raw.append({
                         "title": title[:140],
                         "body": body[:2400],
+                        "_raw_full_html": str(e.get("body") or body),
                         "url": e["url"],
                         "author": feed.get("author") or feed["name"],
                         "source_name": feed["name"],
@@ -1407,6 +1748,13 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
         health.update(comm_health)
 
         # 6. Merge, purge disallowed/noisy legacy entries, translate surviving EN items
+        raw_full_by_id: dict[str, str] = {}
+        for rec in raw:
+            u = canonicalize_url(rec.get("url") or "")
+            t = _SPACE_RE.sub(" ", strip_html(str(rec.get("title") or ""))).strip()
+            if u and t:
+                raw_full_by_id[item_id_of(u, t)] = str(rec.get("_raw_full_html") or rec.get("body") or "")
+
         existing_ids = {str(x.get("id") or "") for x in existing}
         items, new_cnt = normalize_and_merge(
             raw,
@@ -1419,6 +1767,10 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
         new_items = [it for it in items if it.get("id") not in existing_ids]
         llm_enriched = _optional_llm_enrich(client, new_items)
         translated_cnt = translate_english_items(client, items, max_per_run=250)
+
+        # 7. Hydrate 7-day rolling full-text articles (with 1-to-1 Chinese translation) & GC expired
+        full_stats = sync_full_articles(client, items, raw_full_by_id, now=now)
+        print(f"[FULL_ARTICLES] active={full_stats['active']} new={full_stats['new']} deleted={full_stats['deleted']} total_kb={full_stats['total_kb']}", flush=True)
 
     by_topic = Counter(it["topic"] for it in items)
     by_kind = Counter(it["kind"] for it in items)
@@ -1434,7 +1786,9 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             "llm_enriched": llm_enriched,
             "new_this_run": new_cnt,
             "translated_this_run": translated_cnt,
-            "version": "wealth-compass-news-v3",
+            "full_article_days": FULL_ARTICLE_RETENTION_DAYS,
+            "full_article_active": full_stats["active"],
+            "version": "wealth-compass-news-v4",
         },
         "topics": cfg["topics"],
         "stats": {

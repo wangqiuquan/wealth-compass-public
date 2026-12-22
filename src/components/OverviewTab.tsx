@@ -9,6 +9,7 @@ import {
   fmtYi,
   kindLabel,
   platformLabel,
+  todayDateKey,
   toneColor,
 } from '../format';
 import type { TabKey } from '../App';
@@ -288,6 +289,12 @@ export function OverviewTab({ globalSnap, newsSnap, onOpenNews, onJump, onToast 
                     <span className="mono">{leadPick.read_minutes} 分钟阅读</span>
                   </>
                 ) : null}
+                {leadPick.has_full_article && (!leadPick.full_expires_at || leadPick.full_expires_at >= todayDateKey()) && (
+                  <>
+                    <span className="sep">/</span>
+                    <span className="full-tag">站内全文</span>
+                  </>
+                )}
               </div>
               <h3 className="lead-story-title">{leadPick.title_zh || leadPick.title}</h3>
               <p className="lead-story-deck">

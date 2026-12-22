@@ -309,6 +309,12 @@ export function NewsHubTab({
                       <span className="mono">{it.read_minutes}m</span>
                     </>
                   ) : null}
+                  {it.has_full_article && (!it.full_expires_at || it.full_expires_at >= todayDateKey()) && (
+                    <>
+                      <span className="sep">/</span>
+                      <span className="full-tag">站内全文</span>
+                    </>
+                  )}
                 </div>
 
                 <h3 className="ed-card-title">{it.title_zh || it.title}</h3>
