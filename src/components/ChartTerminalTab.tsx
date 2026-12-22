@@ -21,12 +21,14 @@ import {
   fetchKline,
   fetchLiveQuote,
   fetchStockFinancials,
+  fetchZzshareValuationHistory,
   searchAShareAndEtf,
   type EtfNavInfo,
   type IntradayResult,
   type KlineBar,
   type LiveQuote,
   type SearchCandidate,
+  type ValuationPoint,
 } from '../services/eastmoney';
 import {
   buildEtfMetrics,
@@ -98,12 +100,12 @@ function formatBarTime(t: Time, isIntraday: boolean): string {
 function PriceOrPeSvg({
   pts,
   bands,
-  usePe,
+  mode,
   decimals,
 }: {
-  pts: { d: string; val: number; px: number; pe?: number | null }[];
+  pts: { d: string; val: number; px?: number }[];
   bands: { p20: number; p50: number; p80: number };
-  usePe: boolean;
+  mode: 'pe' | 'pb' | 'price';
   decimals: number;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -132,25 +134,23 @@ function PriceOrPeSvg({
 
   if (!chart) return <div className="muted-sm">暂无足够 5 年历史序列</div>;
   const active = hoverIdx !== null ? pts[hoverIdx] : pts[pts.length - 1];
+  const metricLabel = mode === 'pe' ? 'PE' : mode === 'pb' ? 'PB' : '价格';
+  const fmtVal = (v: number) => (mode === 'price' ? `¥${v.toFixed(decimals)}` : mode === 'pb' ? v.toFixed(2) : v.toFixed(1));
 
   return (
     <div>
       <div className="chart-bar-meta">
         <div className="chart-readout mono">
           <span><strong>{active.d}</strong></span>
-          {usePe ? (
-            <>
-              <span>PE <strong className="accent-ink">{fmtNum(active.val, 2)}</strong></span>
-              <span>股价 <strong>¥{active.px.toFixed(decimals)}</strong></span>
-            </>
-          ) : (
-            <span>价格 <strong className="accent-ink">¥{active.val.toFixed(decimals)}</strong></span>
+          <span>{metricLabel} <strong className="accent-ink">{fmtVal(active.val)}</strong></span>
+          {mode !== 'price' && active.px !== undefined && (
+            <span>股价 <strong>¥{active.px.toFixed(decimals)}</strong></span>
           )}
         </div>
         <div className="chart-legend mono">
-          <span>20分位({usePe ? bands.p20 : `¥${bands.p20}`})</span>
-          <span>中位({usePe ? bands.p50 : `¥${bands.p50}`})</span>
-          <span>80分位({usePe ? bands.p80 : `¥${bands.p80}`})</span>
+          <span>20分位({fmtVal(bands.p20)})</span>
+          <span>中位({fmtVal(bands.p50)})</span>
+          <span>80分位({fmtVal(bands.p80)})</span>
         </div>
       </div>
       <svg
@@ -178,7 +178,7 @@ function PriceOrPeSvg({
           <g key={i}>
             <line x1={chart.padL} y1={chart.yOf(v)} x2={chart.W - chart.padR} y2={chart.yOf(v)} stroke="#EAE5DC" strokeWidth="1" />
             <text x={chart.padL - 7} y={chart.yOf(v) + 3.5} textAnchor="end" fontSize="10" fill="#767168" fontFamily="ui-monospace, monospace">
-              {usePe ? v.toFixed(0) : v.toFixed(decimals === 3 ? 2 : 0)}
+              {mode === 'pb' ? v.toFixed(1) : mode === 'pe' ? v.toFixed(0) : v.toFixed(decimals === 3 ? 2 : 0)}
             </text>
           </g>
         ))}
@@ -309,6 +309,7 @@ export function ChartTerminalTab({
   const [dailyBars, setDailyBars] = useState<KlineBar[]>([]);
   const [weeklyBars, setWeeklyBars] = useState<KlineBar[]>([]);
   const [financials, setFinancials] = useState<StockItem['financials']>([]);
+  const [valHistory, setValHistory] = useState<ValuationPoint[]>([]);
   const [navInfo, setNavInfo] = useState<EtfNavInfo | null>(null);
   const [loadingChart, setLoadingChart] = useState(true);
   const [loadingAnalysis, setLoadingAnalysis] = useState(true);
@@ -387,15 +388,23 @@ export function ChartTerminalTab({
     setDailyBars([]);
     setWeeklyBars([]);
     setFinancials([]);
+    setValHistory([]);
     setNavInfo(null);
+
+    const hasCuratedVal =
+      !target.isEtf &&
+      globalSnap.stocks.some(
+        (s) => s.code === target.code && s.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 20,
+      );
 
     Promise.all([
       fetchLiveQuote(target.secid, target.isEtf),
       fetchKline(target.secid, 101, 1, 280),
       fetchKline(target.secid, 102, 1, 265),
       target.isEtf ? fetchEtfNavEstimate(target.code) : fetchStockFinancials(target.code, target.exch).catch(() => []),
+      !target.isEtf && !hasCuratedVal ? fetchZzshareValuationHistory(target.code, target.exch) : Promise.resolve([]),
     ])
-      .then(([q, dBars, wBars, extra]) => {
+      .then(([q, dBars, wBars, extra, vHist]) => {
         if (!alive) return;
         setQuote(q);
         setDailyBars(dBars);
@@ -404,6 +413,7 @@ export function ChartTerminalTab({
           setNavInfo(extra as EtfNavInfo | null);
         } else {
           setFinancials(extra as StockItem['financials']);
+          setValHistory(vHist as ValuationPoint[]);
         }
         setLoadingAnalysis(false);
       })
@@ -747,8 +757,8 @@ export function ChartTerminalTab({
   );
   const techDiag = useMemo(() => buildTechnicalDiagnosis(dailyBars, quote), [dailyBars, quote]);
   const liveStockAnalysis = useMemo(
-    () => (quote && !target.isEtf ? buildLiveStockAnalysis(quote, financials, weeklyBars, curatedMatch) : null),
-    [quote, target.isEtf, financials, weeklyBars, curatedMatch],
+    () => (quote && !target.isEtf ? buildLiveStockAnalysis(quote, financials, weeklyBars, curatedMatch, valHistory) : null),
+    [quote, target.isEtf, financials, weeklyBars, curatedMatch, valHistory],
   );
   const matchedIndex = useMemo(
     () => (target.isEtf ? matchIndexForEtf(target.code, quote?.name || target.name, globalSnap.indices) : null),
@@ -784,24 +794,71 @@ export function ChartTerminalTab({
     window.location.hash = `chart/${item.code}`;
   };
 
-  // Channel series for bottom SVG
-  const hasCuratedPe = Boolean(
-    curatedMatch && curatedMatch.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 2,
+  // Channel series priority: curated 5Y PE -> zzshare 5Y PE -> zzshare 5Y PB -> EastMoney 5Y price
+  const curatedPePts = useMemo(
+    () =>
+      !target.isEtf && curatedMatch
+        ? curatedMatch.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200)
+        : [],
+    [target.isEtf, curatedMatch],
   );
-  const channelPts = useMemo(() => {
-    if (hasCuratedPe && curatedMatch) {
-      return curatedMatch.val_series
-        .filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200)
-        .map((p) => ({ d: p.d, val: p.pe as number, px: p.px }));
-    }
-    return weeklyBars.map((b) => ({ d: String(b.time), val: b.close, px: b.close }));
-  }, [hasCuratedPe, curatedMatch, weeklyBars]);
+  const zzPePts = useMemo(
+    () =>
+      !target.isEtf
+        ? valHistory.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 300)
+        : [],
+    [target.isEtf, valHistory],
+  );
+  const zzPbPts = useMemo(
+    () =>
+      !target.isEtf
+        ? valHistory.filter((p) => p.pb !== null && p.pb > 0 && p.pb < 100)
+        : [],
+    [target.isEtf, valHistory],
+  );
 
-  const channelBands = hasCuratedPe && curatedMatch
-    ? curatedMatch.pe_bands
-    : target.isEtf && etfMetrics
-    ? etfMetrics.bands
-    : liveStockAnalysis?.priceBands || { p20: 0, p50: 0, p80: 0 };
+  const channelMeta = useMemo<{
+    mode: 'pe' | 'pb' | 'price';
+    title: string;
+    subtitle: string;
+    pts: { d: string; val: number; px?: number }[];
+    bands: { p20: number; p50: number; p80: number };
+  }>(() => {
+    if (!target.isEtf && curatedPePts.length >= 20 && curatedMatch) {
+      return {
+        mode: 'pe',
+        title: '5 年 PE-TTM 估值通道',
+        subtitle: '灰带为 20–80 分位区间（明镜精选档案）',
+        pts: curatedPePts.map((p) => ({ d: p.d, val: p.pe as number, px: p.px })),
+        bands: curatedMatch.pe_bands,
+      };
+    }
+    if (!target.isEtf && zzPePts.length >= 20 && liveStockAnalysis) {
+      return {
+        mode: 'pe',
+        title: '5 年 PE-TTM 估值通道（全市场实时 · zzshare）',
+        subtitle: '灰带为 20–80 分位区间，越靠绿线越便宜',
+        pts: zzPePts.map((p) => ({ d: p.d, val: p.pe as number })),
+        bands: liveStockAnalysis.peBands,
+      };
+    }
+    if (!target.isEtf && zzPbPts.length >= 20 && liveStockAnalysis) {
+      return {
+        mode: 'pb',
+        title: '5 年 PB 市净率估值通道（亏损期改用 PB 锚定 · zzshare）',
+        subtitle: '灰带为 20–80 分位区间，破净/低位需结合现金流与减值评估',
+        pts: zzPbPts.map((p) => ({ d: p.d, val: p.pb as number })),
+        bands: liveStockAnalysis.pbBands,
+      };
+    }
+    return {
+      mode: 'price',
+      title: '5 年价格位置通道（前复权周线）',
+      subtitle: '灰带为 20–80 分位区间，越靠下越便宜',
+      pts: weeklyBars.map((b) => ({ d: String(b.time), val: b.close })),
+      bands: target.isEtf && etfMetrics ? etfMetrics.bands : liveStockAnalysis?.priceBands || { p20: 0, p50: 0, p80: 0 },
+    };
+  }, [target.isEtf, curatedPePts, curatedMatch, zzPePts, zzPbPts, liveStockAnalysis, weeklyBars, etfMetrics]);
 
   return (
     <div className={`editorial-flow chart-terminal ${darkMode ? 'is-dark' : ''}`}>
@@ -1172,7 +1229,7 @@ export function ChartTerminalTab({
                 <h3>5 年价格位置通道（前复权周线）</h3>
                 <span className="muted-sm">灰带为 20–80 分位区间，越靠下越便宜</span>
               </div>
-              <PriceOrPeSvg pts={channelPts} bands={channelBands} usePe={false} decimals={dec} />
+              <PriceOrPeSvg pts={channelMeta.pts} bands={channelMeta.bands} mode={channelMeta.mode} decimals={dec} />
             </div>
           </div>
         ) : quote && liveStockAnalysis ? (
@@ -1222,11 +1279,11 @@ export function ChartTerminalTab({
                 <strong className="mono">{quote.marketCapYi ? fmtYi(quote.marketCapYi) : '—'}</strong>
               </div>
               <div>
-                <span>{curatedMatch?.pe_5y_pct !== null && curatedMatch?.pe_5y_pct !== undefined ? 'PE (5Y分位)' : 'PE-TTM'}</span>
+                <span>{liveStockAnalysis.pe5yPct !== null ? 'PE-TTM (5Y分位)' : 'PE-TTM'}</span>
                 <strong className="mono">
                   {fmtNum(quote.peTtm, 1)}
-                  {curatedMatch?.pe_5y_pct !== null && curatedMatch?.pe_5y_pct !== undefined && (
-                    <small style={{ color: tempColor(curatedMatch.pe_5y_pct * 100) }}> ({(curatedMatch.pe_5y_pct * 100).toFixed(0)}%)</small>
+                  {liveStockAnalysis.pe5yPct !== null && (
+                    <small style={{ color: tempColor(liveStockAnalysis.pe5yPct * 100) }}> ({(liveStockAnalysis.pe5yPct * 100).toFixed(0)}%)</small>
                   )}
                 </strong>
               </div>
@@ -1237,8 +1294,13 @@ export function ChartTerminalTab({
                 </strong>
               </div>
               <div>
-                <span>PB-MRQ</span>
-                <strong className="mono">{fmtNum(quote.pbMrq, 2)}</strong>
+                <span>{liveStockAnalysis.pb5yPct !== null ? 'PB-MRQ (5Y分位)' : 'PB-MRQ'}</span>
+                <strong className="mono">
+                  {fmtNum(quote.pbMrq, 2)}
+                  {liveStockAnalysis.pb5yPct !== null && (
+                    <small style={{ color: tempColor(liveStockAnalysis.pb5yPct * 100) }}> ({(liveStockAnalysis.pb5yPct * 100).toFixed(0)}%)</small>
+                  )}
+                </strong>
               </div>
               <div>
                 <span>年化 ROE</span>
@@ -1253,10 +1315,10 @@ export function ChartTerminalTab({
             {/* 5Y Valuation or Price Channel */}
             <div className="sheet-section">
               <div className="sheet-sec-head">
-                <h3>{hasCuratedPe ? '5 年 PE-TTM 估值通道' : '5 年股价位置通道（前复权周线）'}</h3>
-                <span className="muted-sm">灰带为 20–80 分位区间</span>
+                <h3>{channelMeta.title}</h3>
+                <span className="muted-sm">{channelMeta.subtitle}</span>
               </div>
-              <PriceOrPeSvg pts={channelPts} bands={channelBands} usePe={hasCuratedPe} decimals={dec} />
+              <PriceOrPeSvg pts={channelMeta.pts} bands={channelMeta.bands} mode={channelMeta.mode} decimals={dec} />
             </div>
 
             {/* 6-Period Revenue & Profit Bar Chart */}

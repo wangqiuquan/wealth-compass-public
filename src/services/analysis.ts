@@ -1,5 +1,5 @@
 import type { IndexItem, PlainDiagnosis, StockBands, StockFinancial, StockItem } from '../types';
-import type { EtfNavInfo, KlineBar, LiveQuote } from './eastmoney';
+import type { EtfNavInfo, KlineBar, LiveQuote, ValuationPoint } from './eastmoney';
 
 export interface SeriesPoint {
   time: string | number;
@@ -366,10 +366,61 @@ export function annualizeRoe(latest: StockFinancial | undefined): number | null 
   return latest.roe;
 }
 
+export function computeValuationBands(
+  valHistory: ValuationPoint[],
+  currentPe: number | null,
+  currentPb: number | null,
+): {
+  pe5yPct: number | null;
+  peBands: StockBands;
+  pb5yPct: number | null;
+  pbBands: StockBands;
+} {
+  const peVals = valHistory
+    .map((p) => p.pe)
+    .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0 && v < 300);
+  const pbVals = valHistory
+    .map((p) => p.pb)
+    .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0 && v < 100);
+
+  let pe5yPct: number | null = null;
+  let peBands: StockBands = { p20: 0, p50: 0, p80: 0 };
+  if (peVals.length >= 20) {
+    const sorted = [...peVals].sort((a, b) => a - b);
+    const refPe = currentPe !== null && currentPe > 0 ? currentPe : peVals[peVals.length - 1];
+    pe5yPct = percentileRank(peVals, refPe);
+    peBands = {
+      p20: Number(quantile(sorted, 0.2).toFixed(1)),
+      p50: Number(quantile(sorted, 0.5).toFixed(1)),
+      p80: Number(quantile(sorted, 0.8).toFixed(1)),
+    };
+  }
+
+  let pb5yPct: number | null = null;
+  let pbBands: StockBands = { p20: 0, p50: 0, p80: 0 };
+  if (pbVals.length >= 20) {
+    const sorted = [...pbVals].sort((a, b) => a - b);
+    const refPb = currentPb !== null && currentPb > 0 ? currentPb : pbVals[pbVals.length - 1];
+    pb5yPct = percentileRank(pbVals, refPb);
+    pbBands = {
+      p20: Number(quantile(sorted, 0.2).toFixed(2)),
+      p50: Number(quantile(sorted, 0.5).toFixed(2)),
+      p80: Number(quantile(sorted, 0.8).toFixed(2)),
+    };
+  }
+
+  return { pe5yPct, peBands, pb5yPct, pbBands };
+}
+
 export interface LiveStockAnalysis {
   diagnosis: PlainDiagnosis;
   price5yPct: number | null;
   priceBands: StockBands;
+  pe5yPct: number | null;
+  pb5yPct: number | null;
+  peBands: StockBands;
+  pbBands: StockBands;
+  valSource: 'curated' | 'zzshare' | 'price';
   annRoe: number | null;
   refScore: number;
   tags: string[];
@@ -380,25 +431,45 @@ export function buildLiveStockAnalysis(
   financials: StockFinancial[],
   weeklyBars: KlineBar[],
   curatedMatch?: StockItem | null,
+  valHistory: ValuationPoint[] = [],
 ): LiveStockAnalysis {
   const { pct: price5yPct, bands: priceBands } = computePriceBands(weeklyBars, quote.price);
   const latestFin = financials[0];
   const annRoe = annualizeRoe(latestFin) ?? quote.roe ?? curatedMatch?.ann_roe ?? null;
   const peCur = quote.peTtm ?? curatedMatch?.pe_ttm ?? null;
-  const pePct = curatedMatch?.pe_5y_pct ?? null;
+  const pbCur = quote.pbMrq ?? curatedMatch?.pb_mrq ?? null;
   const sector = quote.sector || curatedMatch?.sector || '';
 
-  // Use curated plain_diagnosis if available & matches, else compute live using identical rules
+  const zzBands = computeValuationBands(valHistory, peCur, pbCur);
+  const hasCuratedPe = curatedMatch?.pe_5y_pct !== null && curatedMatch?.pe_5y_pct !== undefined;
+  const pe5yPct = hasCuratedPe ? (curatedMatch!.pe_5y_pct as number) : zzBands.pe5yPct;
+  const pb5yPct =
+    curatedMatch?.pb_5y_pct !== null && curatedMatch?.pb_5y_pct !== undefined
+      ? curatedMatch.pb_5y_pct
+      : zzBands.pb5yPct;
+  const peBands = hasCuratedPe ? curatedMatch!.pe_bands : zzBands.peBands;
+  const pbBands = zzBands.pbBands;
+  const valSource: LiveStockAnalysis['valSource'] = hasCuratedPe
+    ? 'curated'
+    : zzBands.pe5yPct !== null || zzBands.pb5yPct !== null
+    ? 'zzshare'
+    : 'price';
+
+  // Valuation ("贵不贵？")
   let valBadge = '待观察';
   let valTone: PlainDiagnosis['valuation_tone'] = 'mid';
   let valText = '暂无足够历史估值样本，建议结合业绩增速一起观察。';
   if (peCur !== null && peCur < 0) {
     valBadge = '亏损高波';
     valTone = 'warn';
-    valText = '近一年整体仍处于亏损或盈利极薄状态，不能简单用市盈率判断是否便宜。';
+    if (pb5yPct !== null) {
+      valText = `近一年处于亏损状态（PE 失效），改看市净率：当前 PB 处于近5年 ${Math.round(pb5yPct * 100)}% 位置，需结合现金流与减值风险评估安全垫。`;
+    } else {
+      valText = '近一年整体仍处于亏损或盈利极薄状态，不能简单用市盈率判断是否便宜。';
+    }
   } else {
-    const pctRef = pePct !== null ? pePct : price5yPct;
-    const pctLabel = pePct !== null ? 'PE估值' : '5年股价位置';
+    const pctRef = pe5yPct !== null ? pe5yPct : pb5yPct !== null ? pb5yPct : price5yPct;
+    const pctLabel = pe5yPct !== null ? 'PE-TTM 估值' : pb5yPct !== null ? 'PB 市净率' : '5年股价位置';
     if (pctRef !== null) {
       if (pctRef <= 0.3) {
         valBadge = '便宜';
@@ -505,7 +576,7 @@ export function buildLiveStockAnalysis(
 
   // Reference composite score (0-100)
   let score = 50;
-  const pctForScore = pePct ?? price5yPct;
+  const pctForScore = pe5yPct ?? pb5yPct ?? price5yPct;
   if (pctForScore !== null) score += (0.5 - pctForScore) * 32;
   if (annRoe !== null) score += Math.min(20, Math.max(-10, (annRoe - 0.1) * 100));
   if (profYoy !== null) score += Math.min(12, Math.max(-12, profYoy * 35));
@@ -517,7 +588,7 @@ export function buildLiveStockAnalysis(
   if (curatedMatch?.tags?.length) {
     tags.push(...curatedMatch.tags);
   } else {
-    if ((pePct ?? price5yPct ?? 1) <= 0.3) tags.push('5年低位');
+    if ((pe5yPct ?? pb5yPct ?? price5yPct ?? 1) <= 0.3) tags.push('5年低位');
     if (annRoe !== null && annRoe >= 0.15) tags.push('高ROE');
     if (revYoy !== null && profYoy !== null && revYoy > 0 && profYoy > 0) tags.push('营收利润双增');
     if (!isFinancial && debt !== null && debt < 0.45) tags.push('低负债稳健');
@@ -541,6 +612,11 @@ export function buildLiveStockAnalysis(
     },
     price5yPct,
     priceBands,
+    pe5yPct,
+    pb5yPct,
+    peBands,
+    pbBands,
+    valSource,
     annRoe,
     refScore,
     tags,

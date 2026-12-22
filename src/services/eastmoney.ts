@@ -55,6 +55,14 @@ export interface EtfNavInfo {
   estTime: string;
 }
 
+export interface ValuationPoint {
+  d: string;
+  pe: number | null;
+  pb: number | null;
+  ps: number | null;
+  marketCapYi: number | null;
+}
+
 let jsonpSeq = 0;
 
 export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 9000): Promise<T> {
@@ -414,4 +422,56 @@ export function fetchEtfNavEstimate(code: string): Promise<EtfNavInfo | null> {
 
     document.head.appendChild(script);
   });
+}
+
+/**
+ * Optional 5-year daily PE-TTM / PB valuation history via zzshare public CORS endpoint
+ * (simple GET with zero custom headers — returns [] gracefully on any timeout/429/error).
+ */
+export async function fetchZzshareValuationHistory(
+  code: string,
+  exch: 'SH' | 'SZ',
+): Promise<ValuationPoint[]> {
+  const now = new Date();
+  const endDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const start = new Date(now.getFullYear() - 5, now.getMonth(), now.getDate());
+  const startDate = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+  const url = `https://api.zizizaizai.com/v3/fundamentals/valuation/stock/${code}.${exch}?start_date=${startDate}&end_date=${endDate}`;
+  try {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 6500);
+    const resp = await fetch(url, { signal: ctrl.signal });
+    window.clearTimeout(timer);
+    if (!resp.ok) return [];
+    const payload = (await resp.json()) as { data?: Record<string, unknown>[] };
+    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    if (!rows.length) return [];
+
+    const parsed: ValuationPoint[] = [];
+    for (const r of rows) {
+      const d = String(r.trade_date || '').slice(0, 10);
+      if (!d) continue;
+      parsed.push({
+        d,
+        pe: safeNum(r.pe_ratio),
+        pb: safeNum(r.pb_ratio),
+        ps: safeNum(r.ps_ratio),
+        marketCapYi: safeNum(r.market_cap),
+      });
+    }
+    parsed.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
+
+    // Downsample weekly (every 5th trading day + always include latest point)
+    const out: ValuationPoint[] = [];
+    for (let i = 0; i < parsed.length; i += 5) {
+      out.push(parsed[i]);
+    }
+    const last = parsed[parsed.length - 1];
+    if (last && out[out.length - 1]?.d !== last.d) {
+      out.push(last);
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
