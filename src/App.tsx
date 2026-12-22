@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import type { BookStatus, GlobalSnapshot, NewsItem, NewsSnapshot, UserState, WatchItem } from './types';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import type { BookStatus, GlobalSnapshot, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
 import { inferIsEtf, inferSecid } from './services/eastmoney';
@@ -12,13 +12,16 @@ import { BooksTab } from './components/BooksTab';
 import { ToolsAcademyTab } from './components/ToolsAcademyTab';
 import { ReaderDrawer } from './components/ReaderDrawer';
 
-export type TabKey = 'overview' | 'chart' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
+const ProChartTab = lazy(() => import('./components/ProChartTab'));
+
+export type TabKey = 'overview' | 'chart' | 'pro' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
 
 function parseHash(): { tab: TabKey; code?: string } {
   const raw = window.location.hash.replace('#', '');
   const [head, param] = raw.split('/');
   const h = head.toLowerCase();
   if (h === 'chart') return { tab: 'chart', code: param && /^\d{6}$/.test(param) ? param : undefined };
+  if (h === 'pro') return { tab: 'pro', code: param && /^\d{6}$/.test(param) ? param : undefined };
   if (h === 'news' || h === 'markets' || h === 'stocks' || h === 'books' || h === 'tools') return { tab: h };
   if (h === 'academy') return { tab: 'tools' };
   return { tab: 'overview' };
@@ -27,6 +30,7 @@ function parseHash(): { tab: TabKey; code?: string } {
 const NAV_ITEMS: { key: TabKey; label: string; short: string }[] = [
   { key: 'overview', label: '头版', short: '头版' },
   { key: 'chart', label: '看盘', short: '看盘' },
+  { key: 'pro', label: '专业看盘', short: '专业' },
   { key: 'news', label: '全网精选', short: '精选' },
   { key: 'markets', label: '温度与行情', short: '行情' },
   { key: 'stocks', label: '公司与价值', short: '公司' },
@@ -66,7 +70,7 @@ export default function App() {
     const onHash = () => {
       const parsed = parseHash();
       setTab(parsed.tab);
-      if (parsed.tab === 'chart' && parsed.code) {
+      if ((parsed.tab === 'chart' || parsed.tab === 'pro') && parsed.code) {
         const { exch, secid } = inferSecid(parsed.code);
         setChartTarget({ code: parsed.code, name: parsed.code, secid, exch, isEtf: inferIsEtf(parsed.code) });
       }
@@ -213,6 +217,32 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const openInProChart = (item: WatchItem) => {
+    setChartTarget(item);
+    setTab('pro');
+    window.location.hash = `pro/${item.code}`;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const toggleProDark = () => setState((s) => ({ ...s, proDark: !s.proDark }));
+
+  const saveDrawings = (secid: string, drawings: SavedDrawing[]) =>
+    setState((s) => ({
+      ...s,
+      proDrawings: { ...s.proDrawings, [secid]: drawings },
+    }));
+
+  const setCostLine = (secid: string, price: number | null) =>
+    setState((s) => {
+      const next = { ...s.proCostLines };
+      if (price === null) delete next[secid];
+      else next[secid] = price;
+      return { ...s, proCostLines: next };
+    });
+
+  const updateSmcConfig = (next: SmcPrefs) =>
+    setState((s) => ({ ...s, proSmcConfig: next }));
+
   const tickerItems = useMemo(() => {
     if (!globalSnap) return [];
     const byId = new Map(globalSnap.global_assets.map((a) => [a.id, a]));
@@ -304,7 +334,7 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="main-wrap">
+      <main className={`main-wrap ${tab === 'pro' ? 'is-wide' : ''}`}>
         {loading && (
           <div className="state-box">
             <p className="muted">正在读取最新市场与精选数据…</p>
@@ -336,8 +366,28 @@ export default function App() {
                 onToggleDark={toggleChartDark}
                 onToggleWatch={toggleWatch}
                 onJump={switchTab}
+                onOpenProChart={openInProChart}
                 onToast={showToast}
               />
+            )}
+            {tab === 'pro' && (
+              <Suspense fallback={<div className="state-box">正在加载专业看盘终端（KLineChart + SMC）…</div>}>
+                <ProChartTab
+                  initialTarget={chartTarget}
+                  watchlist={state.chartWatchlist}
+                  darkMode={state.proDark}
+                  drawingsBySecid={state.proDrawings}
+                  costLines={state.proCostLines}
+                  smcConfig={state.proSmcConfig}
+                  onToggleDark={toggleProDark}
+                  onToggleWatch={toggleWatch}
+                  onSaveDrawings={saveDrawings}
+                  onSetCostLine={setCostLine}
+                  onUpdateSmcConfig={updateSmcConfig}
+                  onOpenSimpleChart={openInChart}
+                  onToast={showToast}
+                />
+              </Suspense>
             )}
             {tab === 'news' && (
               <NewsHubTab

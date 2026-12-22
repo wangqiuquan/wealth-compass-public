@@ -49,6 +49,7 @@ interface Props {
   onToggleDark: () => void;
   onToggleWatch: (item: WatchItem) => void;
   onJump: (tab: TabKey) => void;
+  onOpenProChart?: (item: WatchItem) => void;
   onToast: (msg: string) => void;
 }
 
@@ -279,6 +280,7 @@ export function ChartTerminalTab({
   onToggleDark,
   onToggleWatch,
   onJump,
+  onOpenProChart,
   onToast,
 }: Props) {
   const [target, setTarget] = useState<WatchItem>(() => initialTarget || watchlist[0] || QUICK_PRESETS[0]);
@@ -314,6 +316,8 @@ export function ChartTerminalTab({
   const [loadingChart, setLoadingChart] = useState(true);
   const [loadingAnalysis, setLoadingAnalysis] = useState(true);
   const [chartErr, setChartErr] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<{
     label: string;
     open: number;
@@ -379,6 +383,13 @@ export function ChartTerminalTab({
     };
   }, [query]);
 
+  // Optional 15s live auto-refresh
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const t = window.setInterval(() => setRefreshTick((v) => v + 1), 15000);
+    return () => window.clearInterval(t);
+  }, [autoRefresh]);
+
   // Fetch symbol core data (quote, dailyBars, weeklyBars, financials or ETF nav)
   useEffect(() => {
     let alive = true;
@@ -425,7 +436,7 @@ export function ChartTerminalTab({
     return () => {
       alive = false;
     };
-  }, [target.secid, target.code, target.exch, target.isEtf]);
+  }, [target.secid, target.code, target.exch, target.isEtf, refreshTick]);
 
   // Fetch active chart timeframe series
   useEffect(() => {
@@ -465,7 +476,7 @@ export function ChartTerminalTab({
     return () => {
       alive = false;
     };
-  }, [target.secid, timeframe, fqt]);
+  }, [target.secid, timeframe, fqt, refreshTick]);
 
   // Render TradingView lightweight-charts (main + optional MACD/RSI synced sub-pane)
   useEffect(() => {
@@ -948,6 +959,16 @@ export function ChartTerminalTab({
             <div className="chart-sym-actions">
               <button
                 type="button"
+                className={`btn-soft ${autoRefresh ? 'is-ok' : ''}`}
+                onClick={() => setAutoRefresh((v) => !v)}
+              >
+                {autoRefresh ? '15s刷新开' : '自动刷新'}
+              </button>
+              <button type="button" className="btn-soft" onClick={() => setRefreshTick((v) => v + 1)}>
+                刷新
+              </button>
+              <button
+                type="button"
                 className={`btn-soft ${isWatched ? 'is-ok' : ''}`}
                 onClick={() => {
                   onToggleWatch({ code: target.code, name: displayName, secid: target.secid, exch: target.exch, isEtf: target.isEtf });
@@ -959,6 +980,15 @@ export function ChartTerminalTab({
               <button type="button" className="btn-soft" onClick={onToggleDark}>
                 {darkMode ? '浅色报刊' : '深色看盘'}
               </button>
+              {onOpenProChart && (
+                <button
+                  type="button"
+                  className="btn-ink"
+                  onClick={() => onOpenProChart({ code: target.code, name: displayName, secid: target.secid, exch: target.exch, isEtf: target.isEtf })}
+                >
+                  专业看盘 (画线+SMC) →
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1054,7 +1084,9 @@ export function ChartTerminalTab({
             )}
           </div>
           <div className="chart-foot-note muted-sm">
-            数据源：东方财富实时行情（纯浏览器直连，支持滚轮缩放与拖拽平移；仅供学习研究，不构成投资建议）。
+            数据源：{quote?.source === 'tencent' ? '腾讯财经实时主源' : quote?.source === 'eastmoney' ? '东方财富备源' : '腾讯财经主源 + 东方财富备源'}
+            {quote?.updatedAt ? ` · 更新于 ${quote.updatedAt}` : ''}
+            （纯浏览器直连，支持滚轮缩放与拖拽平移；贵不贵分位随实时股价动态重算；仅供学习研究，不构成投资建议）。
           </div>
         </div>
 

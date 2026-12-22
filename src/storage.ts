@@ -1,7 +1,21 @@
-import type { NewsItem, UserState, WatchItem } from './types';
+import type { NewsItem, SmcPrefs, UserState, WatchItem } from './types';
 import { computeStreak, todayDateKey } from './format';
 
 const KEY = 'wealth_compass_state_v1';
+
+export const DEFAULT_SMC_PREFS: SmcPrefs = {
+  enabled: true,
+  swingLength: 50,
+  internalLength: 5,
+  showSwingStructure: true,
+  showInternalStructure: false,
+  showSwingOB: true,
+  showInternalOB: false,
+  maxOBCount: 5,
+  showFVG: true,
+  showEQHL: false,
+  showZones: false,
+};
 
 export const DEFAULT_WATCHLIST: WatchItem[] = [
   { code: '600519', name: '贵州茅台', secid: '1.600519', exch: 'SH', isEtf: false },
@@ -24,6 +38,10 @@ const DEFAULT_STATE: UserState = {
   customClips: [],
   chartWatchlist: DEFAULT_WATCHLIST,
   chartDark: false,
+  proDark: true,
+  proDrawings: {},
+  proCostLines: {},
+  proSmcConfig: DEFAULT_SMC_PREFS,
 };
 
 export function loadUserState(): UserState {
@@ -48,6 +66,10 @@ export function loadUserState(): UserState {
       customClips: Array.isArray(p.customClips) ? p.customClips : [],
       chartWatchlist: wl.length > 0 ? wl : DEFAULT_WATCHLIST,
       chartDark: Boolean(p.chartDark),
+      proDark: p.proDark !== undefined ? Boolean(p.proDark) : true,
+      proDrawings: p.proDrawings && typeof p.proDrawings === 'object' ? p.proDrawings : {},
+      proCostLines: p.proCostLines && typeof p.proCostLines === 'object' ? p.proCostLines : {},
+      proSmcConfig: p.proSmcConfig && typeof p.proSmcConfig === 'object' ? { ...DEFAULT_SMC_PREFS, ...p.proSmcConfig } : DEFAULT_SMC_PREFS,
     };
   } catch {
     return DEFAULT_STATE;

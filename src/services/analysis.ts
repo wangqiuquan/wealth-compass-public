@@ -441,19 +441,40 @@ export function buildLiveStockAnalysis(
   const sector = quote.sector || curatedMatch?.sector || '';
 
   const zzBands = computeValuationBands(valHistory, peCur, pbCur);
-  const hasCuratedPe = curatedMatch?.pe_5y_pct !== null && curatedMatch?.pe_5y_pct !== undefined;
-  const pe5yPct = hasCuratedPe ? (curatedMatch!.pe_5y_pct as number) : zzBands.pe5yPct;
+  // ALWAYS recompute percentiles dynamically against LIVE peCur / pbCur even for curated top-50 stocks!
+  const curatedHist: ValuationPoint[] = curatedMatch
+    ? curatedMatch.val_series.map((p) => ({ d: p.d, pe: p.pe, pb: p.pb, ps: null, marketCapYi: null }))
+    : [];
+  const curatedBands = curatedHist.length >= 20 ? computeValuationBands(curatedHist, peCur, pbCur) : null;
+
+  const pe5yPct =
+    curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
+      ? curatedBands.pe5yPct
+      : zzBands.pe5yPct !== null
+      ? zzBands.pe5yPct
+      : curatedMatch?.pe_5y_pct ?? null;
   const pb5yPct =
-    curatedMatch?.pb_5y_pct !== null && curatedMatch?.pb_5y_pct !== undefined
-      ? curatedMatch.pb_5y_pct
-      : zzBands.pb5yPct;
-  const peBands = hasCuratedPe ? curatedMatch!.pe_bands : zzBands.peBands;
-  const pbBands = zzBands.pbBands;
-  const valSource: LiveStockAnalysis['valSource'] = hasCuratedPe
-    ? 'curated'
-    : zzBands.pe5yPct !== null || zzBands.pb5yPct !== null
-    ? 'zzshare'
-    : 'price';
+    curatedBands?.pb5yPct !== null && curatedBands?.pb5yPct !== undefined
+      ? curatedBands.pb5yPct
+      : zzBands.pb5yPct !== null
+      ? zzBands.pb5yPct
+      : curatedMatch?.pb_5y_pct ?? null;
+  const peBands =
+    curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
+      ? curatedBands.peBands
+      : zzBands.pe5yPct !== null
+      ? zzBands.peBands
+      : curatedMatch?.pe_bands || { p20: 0, p50: 0, p80: 0 };
+  const pbBands =
+    curatedBands?.pb5yPct !== null && curatedBands?.pb5yPct !== undefined
+      ? curatedBands.pbBands
+      : zzBands.pbBands;
+  const valSource: LiveStockAnalysis['valSource'] =
+    curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
+      ? 'curated'
+      : zzBands.pe5yPct !== null || zzBands.pb5yPct !== null
+      ? 'zzshare'
+      : 'price';
 
   // Valuation ("贵不贵？")
   let valBadge = '待观察';

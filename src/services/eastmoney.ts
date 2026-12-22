@@ -28,6 +28,8 @@ export interface LiveQuote {
   peTtm: number | null;
   pbMrq: number | null;
   roe: number | null; // decimal e.g. 0.2447
+  source?: 'tencent' | 'eastmoney';
+  updatedAt?: string;
 }
 
 export interface KlineBar {
@@ -65,7 +67,7 @@ export interface ValuationPoint {
 
 let jsonpSeq = 0;
 
-export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 9000): Promise<T> {
+export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 8000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const cbName = `__wc_jsonp_${Date.now()}_${++jsonpSeq}`;
     const sep = url.includes('?') ? '&' : '?';
@@ -89,7 +91,7 @@ export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 9
       if (done) return;
       done = true;
       cleanup();
-      reject(new Error('JSONP 请求超时'));
+      reject(new Error('请求超时'));
     }, timeoutMs);
 
     (window as unknown as Record<string, unknown>)[cbName] = (payload: T) => {
@@ -103,23 +105,30 @@ export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 9
       if (done) return;
       done = true;
       cleanup();
-      reject(new Error('JSONP 加载失败'));
+      reject(new Error('网络加载失败'));
     };
 
     document.head.appendChild(script);
   });
 }
 
-async function fetchJsonWithFallback<T>(url: string, callbackParam = 'cb'): Promise<T> {
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 8500);
     const resp = await fetch(url, { signal: ctrl.signal });
-    window.clearTimeout(timer);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return (await resp.json()) as T;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function fetchJsonWithFallback<T>(url: string, callbackParam = 'cb'): Promise<T> {
+  try {
+    return await fetchJsonWithTimeout<T>(url, 8000);
   } catch {
-    return jsonpRequest<T>(url, callbackParam, 9000);
+    return jsonpRequest<T>(url, callbackParam, 8000);
   }
 }
 
@@ -127,6 +136,14 @@ function safeNum(v: unknown): number | null {
   if (v === null || v === undefined || v === '' || v === '-') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+function detectDecimals(raw: string | undefined, isEtf: boolean): number {
+  if (raw && raw.includes('.')) {
+    const d = raw.split('.')[1].length;
+    if (d >= 2 && d <= 4) return d;
+  }
+  return isEtf ? 3 : 2;
 }
 
 export function inferIsEtf(code: string, name?: string): boolean {
@@ -144,6 +161,11 @@ export function inferSecid(code: string, exchHint?: string): { exch: 'SH' | 'SZ'
   return { exch: isSh ? 'SH' : 'SZ', secid: `${isSh ? '1' : '0'}.${c}` };
 }
 
+export function secidToTencentSym(secid: string): string {
+  const [mkt, code] = secid.split('.');
+  return `${mkt === '1' ? 'sh' : 'sz'}${code}`;
+}
+
 function formatReportLabel(isoDate: string): string {
   const y = isoDate.slice(0, 4);
   const md = isoDate.slice(5, 10);
@@ -154,7 +176,7 @@ function formatReportLabel(isoDate: string): string {
   return isoDate.slice(0, 7);
 }
 
-/** Shift Beijing YYYY-MM-DD HH:MM string to unix seconds displayed as Beijing wall clock in lightweight-charts */
+/** Shift Beijing YYYY-MM-DD HH:MM string to unix seconds displayed as Beijing wall clock in charts */
 function parseBeijingTs(dtStr: string): number {
   const m = dtStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2}))?/);
   if (!m) return 0;
@@ -162,18 +184,100 @@ function parseBeijingTs(dtStr: string): number {
   return Math.floor(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi)) / 1000);
 }
 
+function formatNowTime(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+function decodeUnicodeEscapes(str: string): string {
+  try {
+    return str.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  } catch {
+    return str;
+  }
+}
+
+/* ==========================================================================
+   1. Search: Tencent Smartbox primary + EastMoney suggest fallback
+   ========================================================================== */
+
+function searchViaTencentSmartbox(query: string): Promise<SearchCandidate[]> {
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.async = true;
+    script.src = `https://smartbox.gtimg.cn/s3/?v=2&q=${encodeURIComponent(query)}&t=all&r=${Date.now()}`;
+    let done = false;
+    const win = window as unknown as { v_hint?: string };
+
+    const cleanup = () => {
+      if (timer) window.clearTimeout(timer);
+      script.remove();
+    };
+
+    const timer = window.setTimeout(() => {
+      if (done) return;
+      done = true;
+      cleanup();
+      resolve([]);
+    }, 4500);
+
+    script.onload = () => {
+      if (done) return;
+      done = true;
+      const raw = String(win.v_hint || '');
+      cleanup();
+      if (!raw) {
+        resolve([]);
+        return;
+      }
+      const out: SearchCandidate[] = [];
+      const seen = new Set<string>();
+      for (const row of raw.split('^')) {
+        const parts = row.split('~');
+        if (parts.length < 5) continue;
+        const mkt = parts[0].toLowerCase();
+        if (mkt !== 'sh' && mkt !== 'sz') continue;
+        const code = parts[1].trim();
+        const name = decodeUnicodeEscapes(parts[2].trim());
+        const kind = parts[4].trim().toUpperCase();
+        if (!/^\d{6}$/.test(code) || !name) continue;
+        const isEtf = kind === 'ETF' || kind === 'LOF' || inferIsEtf(code, name);
+        const isStock = kind.startsWith('GP-A') || (!isEtf && kind === 'GP');
+        if (!isStock && !isEtf) continue;
+        const exch: 'SH' | 'SZ' = mkt === 'sh' ? 'SH' : 'SZ';
+        const secid = `${exch === 'SH' ? '1' : '0'}.${code}`;
+        if (seen.has(secid)) continue;
+        seen.add(secid);
+        let typeLabel = exch === 'SH' ? '沪A' : '深A';
+        if (isEtf) typeLabel = 'ETF';
+        else if (code.startsWith('688')) typeLabel = '科创板';
+        else if (code.startsWith('300') || code.startsWith('301')) typeLabel = '创业板';
+        out.push({ code, name, secid, exch, isEtf, typeLabel });
+      }
+      resolve(out.slice(0, 10));
+    };
+
+    script.onerror = () => {
+      if (done) return;
+      done = true;
+      cleanup();
+      resolve([]);
+    };
+
+    document.head.appendChild(script);
+  });
+}
+
 const VALID_STOCK_TYPES = new Set(['沪A', '深A', '创业板', '科创板']);
 
-export async function searchAShareAndEtf(query: string): Promise<SearchCandidate[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(q)}&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=15`;
+async function searchViaEastMoney(query: string): Promise<SearchCandidate[]> {
+  const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(query)}&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=15`;
   interface SuggestResp {
     QuotationCodeTable?: {
       Data?: { Code?: string; Name?: string; MktNum?: string; SecurityTypeName?: string; QuoteID?: string }[];
     };
   }
-  const data = await jsonpRequest<SuggestResp>(url, 'cb', 7000);
+  const data = await jsonpRequest<SuggestResp>(url, 'cb', 5500);
   const rows = data.QuotationCodeTable?.Data || [];
   const out: SearchCandidate[] = [];
   const seen = new Set<string>();
@@ -199,7 +303,95 @@ export async function searchAShareAndEtf(query: string): Promise<SearchCandidate
   return out.slice(0, 10);
 }
 
-export async function fetchLiveQuote(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
+export async function searchAShareAndEtf(query: string): Promise<SearchCandidate[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const primary = await searchViaTencentSmartbox(q);
+  if (primary.length > 0) return primary;
+  try {
+    return await searchViaEastMoney(q);
+  } catch {
+    return [];
+  }
+}
+
+/* ==========================================================================
+   2. Live Quote: Tencent qt.gtimg.cn primary (GBK decoded) + EastMoney fallback
+   ========================================================================== */
+
+async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
+  const sym = secidToTencentSym(secid);
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const resp = await fetch(`https://qt.gtimg.cn/q=${sym}`, { signal: ctrl.signal });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const buf = await resp.arrayBuffer();
+    let text = '';
+    try {
+      text = new TextDecoder('gbk').decode(buf);
+    } catch {
+      text = new TextDecoder('utf-8').decode(buf);
+    }
+    const m = text.match(/="([^"]+)"/);
+    if (!m) throw new Error('腾讯报价格式异常');
+    const p = m[1].split('~');
+    if (p.length < 40) throw new Error('腾讯报价字段不足');
+
+    const name = p[1] || sym;
+    const code = p[2] || secid.split('.')[1] || '';
+    const isEtf = isEtfHint ?? inferIsEtf(code, name);
+    const decimals = detectDecimals(p[3], isEtf);
+
+    const price = safeNum(p[3]) ?? safeNum(p[4]) ?? 0;
+    const preClose = safeNum(p[4]) ?? price;
+    const open = safeNum(p[5]) ?? preClose;
+    const volume = safeNum(p[6]) ?? 0;
+    const changeAmt = safeNum(p[31]) ?? price - preClose;
+    const changePct = safeNum(p[32]) !== null ? (safeNum(p[32]) as number) / 100 : preClose > 0 ? price / preClose - 1 : 0;
+    const high = safeNum(p[33]) ?? Math.max(price, open);
+    const low = safeNum(p[34]) ?? Math.min(price, open);
+    const amountWan = safeNum(p[37]) ?? 0;
+    const turnoverPct = safeNum(p[38]);
+    const peTtm = !isEtf ? safeNum(p[39]) : null;
+    const floatCapYi = safeNum(p[44]);
+    const marketCapYi = safeNum(p[45]);
+    const pbMrq = !isEtf ? safeNum(p[46]) : null;
+    const volRatio = safeNum(p[49]);
+
+    return {
+      code,
+      name,
+      secid,
+      exch: secid.startsWith('1.') ? 'SH' : 'SZ',
+      isEtf,
+      decimals,
+      price,
+      open,
+      high,
+      low,
+      preClose,
+      changeAmt,
+      changePct,
+      volume,
+      amountYi: amountWan / 10000,
+      turnoverPct,
+      volRatio,
+      marketCapYi: marketCapYi !== null && marketCapYi > 0 ? marketCapYi : null,
+      floatCapYi: floatCapYi !== null && floatCapYi > 0 ? floatCapYi : null,
+      sector: isEtf ? '场内基金' : 'A股',
+      peTtm: peTtm !== null && peTtm !== 0 ? peTtm : null,
+      pbMrq: pbMrq !== null && pbMrq !== 0 ? pbMrq : null,
+      roe: null,
+      source: 'tencent',
+      updatedAt: formatNowTime(),
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function fetchQuoteViaEastMoney(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
   const fields = 'f43,f44,f45,f46,f47,f48,f50,f57,f58,f59,f60,f116,f117,f127,f162,f167,f168,f169,f170,f173';
   const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(secid)}&fields=${fields}`;
   const resp = await fetchJsonWithFallback<{ data?: Record<string, unknown> }>(url, 'cb');
@@ -254,14 +446,124 @@ export async function fetchLiveQuote(secid: string, isEtfHint?: boolean): Promis
     peTtm: !isEtf && peRaw !== null && peRaw !== 0 ? peRaw / 100 : null,
     pbMrq: !isEtf && pbRaw !== null && pbRaw !== 0 ? pbRaw / 100 : null,
     roe: !isEtf && roeRaw !== null && roeRaw !== 0 ? roeRaw / 100 : null,
+    source: 'eastmoney',
+    updatedAt: formatNowTime(),
   };
 }
 
-export async function fetchKline(
+export async function fetchLiveQuote(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
+  try {
+    return await fetchQuoteViaTencent(secid, isEtfHint);
+  } catch {
+    return fetchQuoteViaEastMoney(secid, isEtfHint);
+  }
+}
+
+/* ==========================================================================
+   3. K-Line: Tencent primary (day/week/month/m5/m15/m60) + EastMoney fallback
+   ========================================================================== */
+
+async function fetchKlineViaTencent(
   secid: string,
   klt: number,
   fqt: 0 | 1 | 2,
-  limit = 420,
+  limit: number,
+): Promise<KlineBar[]> {
+  const sym = secidToTencentSym(secid);
+
+  // Minute bars (5 / 15 / 60)
+  if (klt < 101) {
+    const key = `m${klt}`;
+    const url = `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${sym},${key},,${Math.min(limit, 320)}`;
+    const payload = await fetchJsonWithTimeout<{ data?: Record<string, Record<string, unknown>> }>(url, 8000);
+    const rows = (payload?.data?.[sym]?.[key] as unknown[][] | undefined) || [];
+    const bars: KlineBar[] = [];
+    const seen = new Set<number>();
+    let prevClose = 0;
+
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length < 6) continue;
+      const raw = String(row[0] || '');
+      if (raw.length < 12) continue;
+      const label = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)} ${raw.slice(8, 10)}:${raw.slice(10, 12)}`;
+      const ts = parseBeijingTs(label);
+      if (!ts || seen.has(ts)) continue;
+      const open = Number(row[1]);
+      const close = Number(row[2]);
+      const high = Number(row[3]);
+      const low = Number(row[4]);
+      const volume = Number(row[5]) || 0;
+      if (!Number.isFinite(close) || close <= 0) continue;
+      seen.add(ts);
+      const pctChg = prevClose > 0 ? close / prevClose - 1 : 0;
+      prevClose = close;
+      bars.push({
+        time: ts,
+        label,
+        open: Number.isFinite(open) ? open : close,
+        high: Number.isFinite(high) ? high : close,
+        low: Number.isFinite(low) ? low : close,
+        close,
+        volume,
+        amount: volume * close * 100,
+        pctChg,
+      });
+    }
+    bars.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+    if (!bars.length) throw new Error('腾讯分钟K线为空');
+    return bars;
+  }
+
+  // Daily / Weekly / Monthly bars
+  const period = klt === 102 ? 'week' : klt === 103 ? 'month' : 'day';
+  const adj = fqt === 1 ? 'qfq' : fqt === 2 ? 'hfq' : '';
+  const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sym},${period},,,${Math.min(limit, 640)},${adj}`;
+  const payload = await fetchJsonWithTimeout<{ data?: Record<string, Record<string, unknown>> }>(url, 8500);
+  const bucket = payload?.data?.[sym] || {};
+  const rows =
+    ((adj ? bucket[`${adj}${period}`] : undefined) as unknown[][] | undefined) ||
+    (bucket[period] as unknown[][] | undefined) ||
+    [];
+
+  const bars: KlineBar[] = [];
+  const seen = new Set<string>();
+  let prevClose = 0;
+
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const d = String(row[0] || '').slice(0, 10);
+    if (!d || seen.has(d)) continue;
+    const open = Number(row[1]);
+    const close = Number(row[2]);
+    const high = Number(row[3]);
+    const low = Number(row[4]);
+    const volume = Number(row[5]) || 0;
+    if (!Number.isFinite(close) || close <= 0) continue;
+    seen.add(d);
+    const pctChg = prevClose > 0 ? close / prevClose - 1 : 0;
+    prevClose = close;
+    bars.push({
+      time: d,
+      label: d,
+      open: Number.isFinite(open) ? open : close,
+      high: Number.isFinite(high) ? high : close,
+      low: Number.isFinite(low) ? low : close,
+      close,
+      volume,
+      amount: volume * close * 100,
+      pctChg,
+    });
+  }
+  bars.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  if (!bars.length) throw new Error('腾讯K线为空');
+  return bars;
+}
+
+async function fetchKlineViaEastMoney(
+  secid: string,
+  klt: number,
+  fqt: 0 | 1 | 2,
+  limit: number,
 ): Promise<KlineBar[]> {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=${klt}&fqt=${fqt}&end=20500101&lmt=${limit}`;
   const resp = await fetchJsonWithFallback<{ data?: { klines?: string[] } }>(url, 'cb');
@@ -301,7 +603,65 @@ export async function fetchKline(
   return bars;
 }
 
-export async function fetchIntradayTrends(secid: string): Promise<IntradayResult> {
+export async function fetchKline(
+  secid: string,
+  klt: number,
+  fqt: 0 | 1 | 2,
+  limit = 420,
+): Promise<KlineBar[]> {
+  try {
+    return await fetchKlineViaTencent(secid, klt, fqt, limit);
+  } catch {
+    return fetchKlineViaEastMoney(secid, klt, fqt, limit);
+  }
+}
+
+/* ==========================================================================
+   4. Intraday Trends: Tencent minute/query primary + EastMoney fallback
+   ========================================================================== */
+
+async function fetchIntradayViaTencent(secid: string): Promise<IntradayResult> {
+  const sym = secidToTencentSym(secid);
+  const url = `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${sym}`;
+  interface MinResp {
+    data?: Record<string, { data?: { date?: string; data?: string[] }; qt?: Record<string, string[]> }>;
+  }
+  const payload = await fetchJsonWithTimeout<MinResp>(url, 8000);
+  const node = payload?.data?.[sym];
+  const rows = node?.data?.data || [];
+  const rawDate = String(node?.data?.date || '');
+  if (!rows.length || rawDate.length !== 8) throw new Error('腾讯分时为空');
+
+  const dateFmt = `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`;
+  const preClose = Number(node?.qt?.[sym]?.[4]) || Number(rows[0].split(' ')[1]) || 0;
+
+  const seen = new Set<number>();
+  const points: IntradayResult['points'] = [];
+  let prevCumVol = 0;
+
+  for (const row of rows) {
+    const p = row.trim().split(/\s+/);
+    if (p.length < 3) continue;
+    const hhmm = p[0];
+    if (hhmm.length < 4) continue;
+    const label = `${dateFmt} ${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`;
+    const ts = parseBeijingTs(label);
+    if (!ts || seen.has(ts)) continue;
+    const price = Number(p[1]);
+    const cumVol = Number(p[2]) || 0;
+    const cumAmt = Number(p[3]) || 0;
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const volDelta = Math.max(0, cumVol - prevCumVol);
+    prevCumVol = cumVol;
+    const avgPrice = cumVol > 0 && cumAmt > 0 ? cumAmt / (cumVol * 100) : price;
+    seen.add(ts);
+    points.push({ time: ts, label, price, avgPrice, volume: volDelta });
+  }
+  points.sort((a, b) => a.time - b.time);
+  return { preClose, points };
+}
+
+async function fetchIntradayViaEastMoney(secid: string): Promise<IntradayResult> {
   const url = `https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=${encodeURIComponent(secid)}&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=1`;
   const resp = await fetchJsonWithFallback<{ data?: { preClose?: number; trends?: string[] } }>(url, 'cb');
   const d = resp.data;
@@ -331,6 +691,18 @@ export async function fetchIntradayTrends(secid: string): Promise<IntradayResult
   points.sort((a, b) => a.time - b.time);
   return { preClose, points };
 }
+
+export async function fetchIntradayTrends(secid: string): Promise<IntradayResult> {
+  try {
+    return await fetchIntradayViaTencent(secid);
+  } catch {
+    return fetchIntradayViaEastMoney(secid);
+  }
+}
+
+/* ==========================================================================
+   5. Fundamentals (EastMoney datacenter ACAO: *) + ETF NAV + zzshare 5Y Val
+   ========================================================================== */
 
 export async function fetchStockFinancials(code: string, exch: 'SH' | 'SZ'): Promise<StockFinancial[]> {
   const filter = encodeURIComponent(`(SECUCODE="${code}.${exch}")`);
@@ -373,7 +745,6 @@ export async function fetchStockFinancials(code: string, exch: 'SH' | 'SZ'): Pro
   return out;
 }
 
-/** Optional live ETF IOPV estimate via EastMoney fundgz JSONP (graceful null on failure) */
 export function fetchEtfNavEstimate(code: string): Promise<EtfNavInfo | null> {
   return new Promise((resolve) => {
     const script = document.createElement('script');
@@ -424,10 +795,6 @@ export function fetchEtfNavEstimate(code: string): Promise<EtfNavInfo | null> {
   });
 }
 
-/**
- * Optional 5-year daily PE-TTM / PB valuation history via zzshare public CORS endpoint
- * (simple GET with zero custom headers — returns [] gracefully on any timeout/429/error).
- */
 export async function fetchZzshareValuationHistory(
   code: string,
   exch: 'SH' | 'SZ',
@@ -438,12 +805,7 @@ export async function fetchZzshareValuationHistory(
   const startDate = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
   const url = `https://api.zizizaizai.com/v3/fundamentals/valuation/stock/${code}.${exch}?start_date=${startDate}&end_date=${endDate}`;
   try {
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 6500);
-    const resp = await fetch(url, { signal: ctrl.signal });
-    window.clearTimeout(timer);
-    if (!resp.ok) return [];
-    const payload = (await resp.json()) as { data?: Record<string, unknown>[] };
+    const payload = await fetchJsonWithTimeout<{ data?: Record<string, unknown>[] }>(url, 6500);
     const rows = Array.isArray(payload?.data) ? payload.data : [];
     if (!rows.length) return [];
 
@@ -461,7 +823,6 @@ export async function fetchZzshareValuationHistory(
     }
     parsed.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
 
-    // Downsample weekly (every 5th trading day + always include latest point)
     const out: ValuationPoint[] = [];
     for (let i = 0; i < parsed.length; i += 5) {
       out.push(parsed[i]);

@@ -278,6 +278,25 @@ export interface WatchItem {
   isEtf: boolean;
 }
 
+export interface SavedDrawing {
+  name: string;
+  points: { timestamp?: number; value?: number; dataIndex?: number }[];
+}
+
+export interface SmcPrefs {
+  enabled: boolean;
+  swingLength: number;
+  internalLength: number;
+  showSwingStructure: boolean;
+  showInternalStructure: boolean;
+  showSwingOB: boolean;
+  showInternalOB: boolean;
+  maxOBCount: number;
+  showFVG: boolean;
+  showEQHL: boolean;
+  showZones: boolean;
+}
+
 export interface UserState {
   readNewsIds: string[];
   favNewsIds: string[];
@@ -289,4 +308,8 @@ export interface UserState {
   customClips: NewsItem[];
   chartWatchlist: WatchItem[];
   chartDark: boolean;
+  proDark: boolean;
+  proDrawings: Record<string, SavedDrawing[]>;
+  proCostLines: Record<string, number>;
+  proSmcConfig: SmcPrefs;
 }
