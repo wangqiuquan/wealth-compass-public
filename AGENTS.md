@@ -82,6 +82,7 @@
 - `src/services/proOverlays.ts` 注册多空仓位、区间尺、矩形、文字、箭头和预警。仓位四点依次为入场、目标、止损、右边界。风险试算取账户购买力与最大风险约束中较小值，按 100 股取整，不含费用和滑点。
 - `src/components/useDrawings.tsx` 统一处理创建、恢复、选中、样式、锁定、Delete / Backspace、撤销重做、Shift 拖动、预警。旧版 `proDrawings` 仍可读取。预警仅在打开该标的或刷新行情时检查，系统通知按需授权。回放不写入实盘画线。
 - `src/components/ProIndicators.tsx` 管理指标芯片与参数，参数和窗格列表分别保存至 `mingjing.pro.indicators.v1`、`mingjing.pro.panes`。ProChartTab 管理原生全屏与视口回退、纯图、坐标、PNG 和 HA。HA 仅转换显示数据，SMC 和模拟成交用原始可见切片，禁止预先计算未来值。
+- 专业看盘大屏与交互增强（2026-12）：桌面画布 `>= 70dvh`、手机画布 `>= 64dvh`；手机端折叠次要工具栏与画线栏并默认单副图 `VOL`，副图底部提供 `.pro-sub-strip` 一键替换/关闭/叠加切换；图上文字支持三态切换（展开 `always` / 随光标 `follow_cross` / 收起 `none`，存 `mingjing.pro.legend.v1`，手机默认 `follow_cross`）；模拟回放保留完整交易记录并在 `SMC` 自定义绘制钩子（独立于 SMC 开关）绘制 `B`/`S` 买卖点、动态持仓成本线与浮盈浮亏标签，以及已平仓买卖虚线连线。
 
 ## 7. 普通看盘扩展（2026-12）
 

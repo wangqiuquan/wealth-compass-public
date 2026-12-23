@@ -67,6 +67,23 @@ interface Props {
 
 type LayoutMode = 1 | 2 | 4;
 type ProTf = '5' | '15' | '60' | '101' | '102' | '103';
+type LegendMode = 'always' | 'follow_cross' | 'none';
+
+const LEGEND_KEY = 'mingjing.pro.legend.v1';
+const LEGEND_CYCLE: LegendMode[] = ['always', 'follow_cross', 'none'];
+const LEGEND_LABEL: Record<LegendMode, string> = {
+  always: '文字:开',
+  follow_cross: '文字:光标',
+  none: '文字:隐',
+};
+
+function readLegendMode(): LegendMode {
+  try {
+    const raw = localStorage.getItem(LEGEND_KEY);
+    if (raw === 'always' || raw === 'follow_cross' || raw === 'none') return raw;
+  } catch {}
+  return typeof window !== 'undefined' && window.innerWidth <= 768 ? 'follow_cross' : 'always';
+}
 
 interface PaneState {
   id: string;
@@ -94,12 +111,17 @@ interface ReplayTrade {
   amount: number;
   fee: number;
   pnl?: number;
+  fraction?: 1 | 0.5;
+  entryIdx?: number;
+  entryPrice?: number;
+  pnlPct?: number;
 }
 
 interface ReplaySimState {
   cash: number;
   shares: number;
   avgCost: number;
+  openEntryIdx: number | null;
   benchStartPrice: number | null;
   benchStartIdx: number;
   peakEquity: number;
@@ -107,6 +129,13 @@ interface ReplaySimState {
   rounds: number;
   wins: number;
   trades: ReplayTrade[];
+}
+
+interface ReplaySimOverlay {
+  trades: ReplayTrade[];
+  shares: number;
+  avgCost: number;
+  curIdx: number;
 }
 
 const REPLAY_INIT_CASH = 100000;
@@ -118,6 +147,7 @@ function makeEmptySim(startIdx: number, startPrice: number | null): ReplaySimSta
     cash: REPLAY_INIT_CASH,
     shares: 0,
     avgCost: 0,
+    openEntryIdx: null,
     benchStartPrice: validStart,
     benchStartIdx: startIdx,
     peakEquity: REPLAY_INIT_CASH,
@@ -185,7 +215,7 @@ function klineBarToTimestamp(b: KlineBar): number {
   return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0);
 }
 
-function getThemeStyles(dark: boolean): DeepPartial<Styles> {
+function getThemeStyles(dark: boolean, legendMode: LegendMode = 'always'): DeepPartial<Styles> {
   const up = dark ? '#E05248' : '#B83227';
   const down = dark ? '#2E9D76' : '#1B6B4F';
   const grid = dark ? '#1E232B' : '#EAE5DC';
@@ -222,12 +252,14 @@ function getThemeStyles(dark: boolean): DeepPartial<Styles> {
         },
       },
       tooltip: {
+        showRule: legendMode,
         title: { color: text, size: 11 },
         legend: { color: text, size: 11 },
       },
     },
     indicator: {
       tooltip: {
+        showRule: legendMode,
         title: { color: text, size: 11 },
         legend: { color: text, size: 11 },
       },
@@ -263,6 +295,7 @@ interface SmcExtendData {
   dark: boolean;
   costPrice: number | null;
   decimals: number;
+  replaySim?: ReplaySimOverlay | null;
 }
 
 let smcRegistered = false;
@@ -277,7 +310,7 @@ function ensureSmcIndicatorRegistered() {
     draw: ({ ctx, chart, indicator, bounding, xAxis, yAxis }) => {
       const ext = indicator.extendData;
       if (!ext) return false;
-      const { smc, cfg, dark, costPrice, decimals } = ext;
+      const { smc, cfg, dark, costPrice, decimals, replaySim } = ext;
       const dataList = chart.getDataList();
       if (!dataList.length) return false;
 
@@ -313,6 +346,130 @@ function ensureSmcIndicatorRegistered() {
           ctx.fillRect(bx, by, tw, 16);
           ctx.fillStyle = dark ? '#141619' : '#FAF8F4';
           ctx.fillText(lbl, bx + 5, by + 12);
+        }
+      }
+
+      // 1b. Replay simulation overlays (always rendered even when SMC is disabled)
+      if (replaySim) {
+        const upHex = dark ? '#E05248' : '#B83227';
+        const downHex = dark ? '#2E9D76' : '#1B6B4F';
+        const costHex = dark ? '#E6C98A' : '#8C2D19';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+
+        // A. Closed-trade dashed connector lines (buy entry -> sell exit)
+        for (const tr of replaySim.trades) {
+          if (
+            tr.side !== 'sell' ||
+            tr.entryIdx === undefined ||
+            tr.entryPrice === undefined ||
+            tr.idx < 0 ||
+            tr.idx >= dataList.length ||
+            tr.entryIdx < 0 ||
+            tr.entryIdx >= dataList.length
+          ) {
+            continue;
+          }
+          const x1 = xAxis.convertToPixel(tr.entryIdx);
+          const y1 = yAxis.convertToPixel(tr.entryPrice);
+          const x2 = xAxis.convertToPixel(tr.idx);
+          const y2 = yAxis.convertToPixel(tr.price);
+          if (Math.max(x1, x2) < bounding.left - 20 || Math.min(x1, x2) > rightEdge + 20) continue;
+          const isProfit = (tr.pnl ?? 0) >= 0;
+          ctx.strokeStyle = isProfit ? upHex : downHex;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // B. Dynamic holding cost line with live floating PnL
+        if (replaySim.shares > 1e-8 && replaySim.avgCost > 0) {
+          const yCost = yAxis.convertToPixel(replaySim.avgCost);
+          if (yCost >= bounding.top - 24 && yCost <= bounding.top + bounding.height + 24) {
+            const lastPx = dataList[dataList.length - 1]?.close ?? replaySim.avgCost;
+            const pnlPct = (lastPx / replaySim.avgCost - 1) * 100;
+            const floatPnl = (lastPx - replaySim.avgCost) * replaySim.shares;
+            ctx.strokeStyle = costHex;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(bounding.left, yCost);
+            ctx.lineTo(rightEdge, yCost);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            const lbl = `持仓成本 ${replaySim.avgCost.toFixed(decimals)} · ${pnlPct >= 0 ? '浮盈 +' : '浮亏 '}${pnlPct.toFixed(1)}% (${floatPnl >= 0 ? '+' : ''}¥${Math.round(floatPnl)})`;
+            ctx.font = 'bold 10.5px ui-monospace, monospace';
+            const tw = ctx.measureText(lbl).width + 12;
+            const bx = Math.max(bounding.left + 4, rightEdge - tw - 6);
+            const by = Math.max(bounding.top + 4, Math.min(bounding.top + bounding.height - 22, yCost - 22));
+            ctx.fillStyle = dark ? 'rgba(230,201,138,0.96)' : 'rgba(140,45,25,0.95)';
+            ctx.fillRect(bx, by, tw, 18);
+            ctx.fillStyle = dark ? '#141619' : '#FAF8F4';
+            ctx.fillText(lbl, bx + 6, by + 9.5);
+          }
+        }
+
+        // C. Buy (B) & Sell (S) execution markers (oldest-first so stacking stays predictable)
+        const stackMap = new Map<string, number>();
+        const orderedTrades = [...replaySim.trades].reverse();
+        for (const tr of orderedTrades) {
+          if (tr.idx < 0 || tr.idx >= dataList.length) continue;
+          const x = xAxis.convertToPixel(tr.idx);
+          if (x < bounding.left - 30 || x > rightEdge + 30) continue;
+          const bar = dataList[tr.idx];
+          if (!bar) continue;
+          const sKey = `${tr.idx}:${tr.side}`;
+          const stack = stackMap.get(sKey) ?? 0;
+          stackMap.set(sKey, stack + 1);
+          const offset = stack * 20;
+
+          ctx.font = 'bold 10px ui-monospace, monospace';
+          if (tr.side === 'buy') {
+            const rawY = yAxis.convertToPixel(bar.low);
+            const tipY = Math.max(bounding.top + 18, Math.min(bounding.top + bounding.height - 24 - offset, rawY + 4 + offset));
+            const label = `B ${tr.price.toFixed(decimals)}`;
+            const tw = ctx.measureText(label).width + 10;
+            const bx = Math.max(bounding.left + 2, Math.min(rightEdge - tw - 2, x - tw / 2));
+            const by = tipY + 4;
+
+            ctx.fillStyle = upHex;
+            ctx.beginPath();
+            ctx.moveTo(x, tipY);
+            ctx.lineTo(x - 4, by);
+            ctx.lineTo(x + 4, by);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillRect(bx, by, tw, 16);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(label, bx + 5, by + 8.5);
+          } else {
+            const rawY = yAxis.convertToPixel(bar.high);
+            const tipY = Math.min(bounding.top + bounding.height - 18, Math.max(bounding.top + 24 + offset, rawY - 4 - offset));
+            const pctStr =
+              tr.pnlPct !== undefined
+                ? ` ${tr.pnlPct >= 0 ? '+' : ''}${(tr.pnlPct * 100).toFixed(1)}%`
+                : '';
+            const label = `S${pctStr}`;
+            const tw = ctx.measureText(label).width + 10;
+            const bx = Math.max(bounding.left + 2, Math.min(rightEdge - tw - 2, x - tw / 2));
+            const by = tipY - 20;
+
+            ctx.fillStyle = downHex;
+            ctx.beginPath();
+            ctx.moveTo(x, tipY);
+            ctx.lineTo(x - 4, tipY - 4);
+            ctx.lineTo(x + 4, tipY - 4);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillRect(bx, by, tw, 16);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(label, bx + 5, by + 8.5);
+          }
         }
       }
 
@@ -451,6 +608,8 @@ interface Workspace {
   mode: OverlayMode
   form: Form
   axis: string
+  legendMode: LegendMode
+  onCycleLegend: () => void
   settings: Settings
   indicator: string
   selectIndicator: (name:string)=>void
@@ -476,8 +635,10 @@ interface PaneProps {
   replayBlindMask?: boolean;
   replayDecimals?: number;
   replayBarInfo?: { close: number; pct: number; label: string } | null;
+  replaySimOverlay?: ReplaySimOverlay | null;
   onFocus: () => void;
   onChangeTf: (tf: ProTf) => void;
+  onChangeSubInds: (next: string[]) => void;
   onQuoteUpdate: (paneId: string, q: LiveQuote | null) => void;
   onSmcUpdate: (paneId: string, smc: SmcOutput | null) => void;
   onBarsMetaUpdate: (paneId: string, meta: BarsMeta | null) => void;
@@ -504,15 +665,17 @@ function ProChartPane({
   replayBlindMask = false,
   replayDecimals,
   replayBarInfo = null,
+  replaySimOverlay = null,
   onFocus,
   onChangeTf,
+  onChangeSubInds,
   onQuoteUpdate,
   onSmcUpdate,
   onBarsMetaUpdate,
   onDrawToolUsed,
   onPersistDrawings,
 }: PaneProps) {
-  const {form,axis,charts,settings} = workspace
+  const {form,axis,charts,settings,legendMode,onCycleLegend} = workspace
   const ha = form==='ha'
   const raw = useRef<KLineData[]>([])
   const prevHa = useRef(ha)
@@ -523,12 +686,15 @@ function ProChartPane({
   const smcRef = useRef<SmcOutput | null>(null);
   const smcCfgRef = useRef(smcConfig);
   const darkRef = useRef(dark);
+  const legendModeRef = useRef(legendMode);
   const costRef = useRef(costPrice);
+  const replaySimRef = useRef<ReplaySimOverlay | null>(replaySimOverlay);
   const decRef = useRef(pane.target.isEtf ? 3 : 2);
   const defaultFormatDateRef = useRef<ReturnType<Chart['getFormatter']>['formatDate'] | null>(null);
   const replayPushRef = useRef<((data: KLineData) => void) | null>(null);
   const prevReplayIdxRef = useRef<number>(-1);
   const prevReplayResetRef = useRef<number>(-1);
+  const [subStackMode, setSubStackMode] = useState(false);
   const [latestQuote, setQuote] = useState<LiveQuote | null>(null);
   const quote = latestQuote?.secid === pane.target.secid ? latestQuote : null;
   const [barsMeta, setBarsMeta] = useState<BarsMeta | null>(null);
@@ -537,7 +703,9 @@ function ProChartPane({
 
   smcCfgRef.current = smcConfig;
   darkRef.current = dark;
+  legendModeRef.current = legendMode;
   costRef.current = replayActive ? null : costPrice;
+  replaySimRef.current = replayActive ? replaySimOverlay : null;
 
   const pushSmcOverlay = useCallback((chart: Chart) => {
     const ext: SmcExtendData = {
@@ -546,6 +714,7 @@ function ProChartPane({
       dark: darkRef.current,
       costPrice: costRef.current,
       decimals: decRef.current,
+      replaySim: replaySimRef.current,
     };
     const existing = chart.getIndicators({ name: 'SMC' });
     if (existing.length > 0) {
@@ -565,7 +734,7 @@ function ProChartPane({
     const chart = init(el, {
       locale: 'zh-CN',
       timezone: 'Asia/Shanghai',
-      styles: getThemeStyles(darkRef.current),
+      styles: getThemeStyles(darkRef.current, legendModeRef.current),
     });
     if (!chart) return;
     chartRef.current = chart;
@@ -612,13 +781,20 @@ function ProChartPane({
     }
   }, [replayActive, replayBlindMask]);
 
-  // Update theme dynamically
+  // Update theme and legend visibility dynamically
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.setStyles(getThemeStyles(dark));
+    chart.setStyles(getThemeStyles(dark, legendMode));
     pushSmcOverlay(chart);
-  }, [dark, pushSmcOverlay]);
+  }, [dark, legendMode, pushSmcOverlay]);
+
+  // Refresh replay simulation markers / cost line immediately when trades or position change
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !replayActive) return;
+    pushSmcOverlay(chart);
+  }, [replayActive, replaySimOverlay, pushSmcOverlay]);
 
   const livePush = useRef<((bar: KLineData) => void) | null>(null);
   const [quoteFailed, setQuoteFailed] = useState(false);
@@ -793,28 +969,60 @@ function ProChartPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replayActive, replayData, replayIdx, replayResetSeq, replayBlindMask, pane.tf, pane.target.code, pane.target.isEtf, replayDecimals, ha]);
 
-  // Sync main & sub indicators
+  // Sync main & sub indicators with compact sub-pane heights
   const syncIndicators = (chart: Chart, mainInds: string[], subInds: string[]) => {
     const cur = chart.getIndicators();
     const wantMain = new Set([...mainInds, 'SMC']);
     const wantSub = new Set(subInds);
+    let changed = false;
     for (const ind of cur) {
       if (ind.paneId === 'candle_pane' && !wantMain.has(ind.name)) {
         chart.removeIndicator({ paneId: 'candle_pane', name: ind.name });
+        changed = true;
       }
       if (ind.paneId !== 'candle_pane' && !wantSub.has(ind.name)) {
         chart.removeIndicator({ paneId: ind.paneId, name: ind.name });
+        changed = true;
       }
     }
     for (const name of mainInds) {
       if (!chart.getIndicators({ paneId: 'candle_pane', name }).length) {
         chart.createIndicator({ name, paneId: 'candle_pane' }, true);
+        changed = true;
       }
     }
+    const compactH = typeof window !== 'undefined' && window.innerWidth <= 768 ? 92 : 112;
     for (const name of subInds) {
-      if (!chart.getIndicators({ name }).length) {
-        chart.createIndicator(name, false);
+      const existing = chart.getIndicators({ name });
+      if (!existing.length) {
+        const subPaneId = chart.createIndicator(name, false);
+        if (subPaneId) {
+          chart.setPaneOptions({ id: subPaneId, height: compactH, minHeight: 56, dragEnabled: true });
+        }
+        changed = true;
       }
+    }
+    if (changed) {
+      requestAnimationFrame(() => chart.resize());
+    }
+  };
+
+  const handleSubChipClick = (ind: string) => {
+    onFocus();
+    const cur = pane.subInds;
+    if (subStackMode) {
+      const next = cur.includes(ind) ? cur.filter((x) => x !== ind) : [...cur, ind].slice(-3);
+      onChangeSubInds(next);
+      return;
+    }
+    if (cur.includes(ind)) {
+      onChangeSubInds(cur.filter((x) => x !== ind));
+    } else if (cur.length === 0) {
+      onChangeSubInds([ind]);
+    } else {
+      const next = [...cur];
+      next[next.length - 1] = ind;
+      onChangeSubInds(next);
     }
   };
 
@@ -890,6 +1098,17 @@ function ProChartPane({
               {t.label}
             </button>
           ))}
+          <button
+            type="button"
+            className={`pro-legend-toggle ${legendMode !== 'always' ? 'is-compact' : ''}`}
+            title="切换图上文字显示：展开 / 仅随光标显示 / 全部收起"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCycleLegend();
+            }}
+          >
+            {LEGEND_LABEL[legendMode]}
+          </button>
         </div>
       </div>
 
@@ -898,6 +1117,45 @@ function ProChartPane({
         {err && !loading && <div className={marketBars.length && !replayActive ? 'pro-feed-warning' : 'pro-canvas-mask err'}>{quoteOnly && marketBars.length ? '历史暂缺，仅显示报价对应交易日' : err}</div>}
         {drawings.toolbar}
         <div ref={hostRef} className="pro-canvas-host" />
+      </div>
+
+      <div className="pro-sub-strip" role="group" aria-label="副图指标快捷切换">
+        <span className="pro-sub-lbl">副图</span>
+        <button
+          type="button"
+          className={`pro-sub-chip ${pane.subInds.length === 0 ? 'active' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onFocus();
+            onChangeSubInds([]);
+          }}
+        >
+          无
+        </button>
+        {SUB_INDICATORS.map((ind) => (
+          <button
+            key={ind}
+            type="button"
+            className={`pro-sub-chip mono ${pane.subInds.includes(ind) ? 'active' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSubChipClick(ind);
+            }}
+          >
+            {ind}
+          </button>
+        ))}
+        <button
+          type="button"
+          className={`pro-sub-chip is-stack ${subStackMode ? 'active' : ''}`}
+          title="开启后点击可叠加多个副图（最多 3 个）；关闭时一键替换当前副图"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSubStackMode((v) => !v);
+          }}
+        >
+          {subStackMode ? '叠加中' : '+叠加'}
+        </button>
       </div>
     </div>
   );
@@ -929,6 +1187,8 @@ export default function ProChartTab({
   const [panes, setPanes] = useState<PaneState[]>(() => {
     let prefs: Pick<PaneState,'mainInds'|'subInds'>[]=[]
     try {prefs=JSON.parse(localStorage.getItem('mingjing.pro.panes')??'[]')??[]}catch{}
+    const isMobileInit = typeof window !== 'undefined' && window.innerWidth <= 768;
+    const defaultSubs = isMobileInit ? ['VOL'] : ['VOL', 'MACD'];
     const first = initialTarget || watchlist[0] || DEFAULT_PANES_POOL[0];
     return [first, DEFAULT_PANES_POOL[1], DEFAULT_PANES_POOL[2], DEFAULT_PANES_POOL[3]].map((t, i) => ({
       id: `p${i}`,
@@ -936,7 +1196,7 @@ export default function ProChartTab({
       tf: '101',
       fqt: 1,
       mainInds: prefs[i]?.mainInds?.filter(n=>MAIN_INDICATORS.includes(n))??['MA'],
-      subInds: prefs[i]?.subInds?.filter(n=>SUB_INDICATORS.includes(n))??['VOL','MACD'],
+      subInds: prefs[i]?.subInds?.filter(n=>SUB_INDICATORS.includes(n))??defaultSubs,
     }));
   });
   useEffect(()=>{
@@ -953,11 +1213,23 @@ export default function ProChartTab({
   const [form,setForm]=useState<Form>('candle_solid')
   const [axis,setAxis]=useState('normal')
   const [mode,setMode]=useState<OverlayMode>('normal')
+  const [legendMode, setLegendMode] = useState<LegendMode>(readLegendMode);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileDrawOpen, setMobileDrawOpen] = useState(false);
+  const [replayCfgOpen, setReplayCfgOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 768);
   const [settings,setSettings]=useState(readSettings)
   const [indicator,selectIndicator]=useState('')
   const [notify,setNotify]=useState(false)
   const [pure,setPure]=useState(false)
-  const [sideOpen, setSideOpen] = useState(true);
+  const [sideOpen, setSideOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 1080);
+
+  const cycleLegendMode = useCallback(() => {
+    setLegendMode((prev) => {
+      const next = LEGEND_CYCLE[(LEGEND_CYCLE.indexOf(prev) + 1) % LEGEND_CYCLE.length];
+      try { localStorage.setItem(LEGEND_KEY, next); } catch {}
+      return next;
+    });
+  }, []);
   const [sideTab, setSideTab] = useState<'smc' | 'masters' | 'watch'>('smc');
   const [smcMenuOpen, setSmcMenuOpen] = useState(false);
   const [indMenuOpen, setIndMenuOpen] = useState(false);
@@ -1243,13 +1515,15 @@ export default function ProChartTab({
         shares: qty,
         amount: spend,
         fee,
+        fraction,
       };
       return {
         ...prev,
         cash: Math.max(0, prev.cash - spend),
         shares: totalShares,
         avgCost: nextAvgCost,
-        trades: [trade, ...prev.trades].slice(0, 12),
+        openEntryIdx: prev.shares <= 1e-8 ? replayIdx : (prev.openEntryIdx ?? replayIdx),
+        trades: [trade, ...prev.trades],
       };
     });
   };
@@ -1270,6 +1544,7 @@ export default function ProChartTab({
       const fee = gross * REPLAY_FEE_RATE;
       const net = gross - fee;
       const pnl = net - sellQty * prev.avgCost;
+      const pnlPct = prev.avgCost > 0 ? bar.close / prev.avgCost - 1 : 0;
       const remain = fraction === 1 ? 0 : prev.shares - sellQty;
       const trade: ReplayTrade = {
         idx: replayIdx,
@@ -1280,15 +1555,20 @@ export default function ProChartTab({
         amount: net,
         fee,
         pnl,
+        pnlPct,
+        fraction,
+        entryIdx: prev.openEntryIdx ?? undefined,
+        entryPrice: prev.avgCost > 0 ? prev.avgCost : undefined,
       };
       return {
         ...prev,
         cash: prev.cash + net,
         shares: remain < 1e-8 ? 0 : remain,
         avgCost: remain < 1e-8 ? 0 : prev.avgCost,
+        openEntryIdx: remain < 1e-8 ? null : prev.openEntryIdx,
         rounds: prev.rounds + 1,
         wins: prev.wins + (pnl > 0 ? 1 : 0),
-        trades: [trade, ...prev.trades].slice(0, 12),
+        trades: [trade, ...prev.trades],
       };
     });
   };
@@ -1478,13 +1758,14 @@ export default function ProChartTab({
   useEffect(()=>{
     const id=requestAnimationFrame(()=>charts.current.forEach(c=>c.resize()))
     return ()=>cancelAnimationFrame(id)
-  },[fullscreen,pure,sideOpen,replayOpen,layout])
+  },[fullscreen,pure,sideOpen,replayOpen,layout,mobileToolsOpen,mobileDrawOpen,replayCfgOpen])
   const toggleFullscreen=()=>{
     if(fullscreen){
       if(document.fullscreenElement) void document.exitFullscreen()
       setFullscreen(false)
     } else {
       if(window.innerWidth<=1080)setSideOpen(false)
+      if(window.innerWidth<=768){setMobileToolsOpen(false);setMobileDrawOpen(false);setReplayCfgOpen(false)}
       setFullscreen(true)
       terminalRef.current?.requestFullscreen?.().catch(()=>setFullscreen(true))
     }
@@ -1632,7 +1913,7 @@ export default function ProChartTab({
           </div>
 
           <select
-            className="pro-btn mono"
+            className="pro-btn mono pro-mobile-secondary"
             value={activePane.fqt}
             onChange={(e) => updateActivePane({ fqt: Number(e.target.value) as 0 | 1 | 2 })}
             aria-label="复权"
@@ -1746,7 +2027,7 @@ export default function ProChartTab({
           </div>
 
           {/* Personal Cost Line Popover */}
-          <div className="pro-pop-wrap">
+          <div className="pro-pop-wrap pro-mobile-secondary">
             <button
               type="button"
               className={`pro-btn ${activeCost !== null ? 'active' : ''}`}
@@ -1807,9 +2088,25 @@ export default function ProChartTab({
         </div>
 
         <div className="pro-top-right">
+          {/* Mobile-only compact drawer toggles */}
+          <button
+            type="button"
+            className={`pro-btn pro-mobile-only ${mobileDrawOpen || activeDrawTool !== 'cursor' ? 'active' : ''}`}
+            onClick={() => setMobileDrawOpen((v) => !v)}
+          >
+            画线
+          </button>
+          <button
+            type="button"
+            className={`pro-btn pro-mobile-only ${mobileToolsOpen ? 'active' : ''}`}
+            onClick={() => setMobileToolsOpen((v) => !v)}
+          >
+            工具
+          </button>
+
           {/* Layout 1 / 2 / 4 */}
           {!replayOpen && (
-            <div className="pro-seg">
+            <div className="pro-seg pro-mobile-secondary">
               {([1, 2, 4] as const).map((m) => (
                 <button
                   key={m}
@@ -1826,7 +2123,7 @@ export default function ProChartTab({
 
           <button
             type="button"
-            className={`pro-btn pro-full-btn ${activePane.fullHistory ? 'is-gold' : ''}`}
+            className={`pro-btn pro-full-btn pro-mobile-secondary ${activePane.fullHistory ? 'is-gold' : ''}`}
             onClick={toggleActiveFullHistory}
             disabled={replayOpen}
             title="为当前窗格拉取上市至今全部历史 K 线（支持日K/周K/月K）"
@@ -1834,7 +2131,7 @@ export default function ProChartTab({
             {activePane.fullHistory ? '全历史已开' : '全部历史'}
           </button>
           {!replayOpen && activeMeta?.isFull && (
-            <span className="pro-meta-chip mono">
+            <span className="pro-meta-chip mono pro-mobile-secondary">
               {activeMeta.first.slice(0, 4)}~{activeMeta.last.slice(0, 4)} · {activeMeta.count}根
             </span>
           )}
@@ -1851,7 +2148,7 @@ export default function ProChartTab({
             <>
               <button
                 type="button"
-                className={`pro-btn ${autoRefresh ? 'is-gold' : ''}`}
+                className={`pro-btn pro-mobile-secondary ${autoRefresh ? 'is-gold' : ''}`}
                 onClick={toggleAuto}
                 title="盘中报价每 5 秒、图表每 15 秒刷新"
               >
@@ -1859,7 +2156,7 @@ export default function ProChartTab({
               </button>
               <button
                 type="button"
-                className="pro-btn"
+                className="pro-btn pro-mobile-secondary"
                 onClick={() => {
                   setRefreshTick((v) => v + 1);
                 }}
@@ -1870,17 +2167,17 @@ export default function ProChartTab({
           )}
           <button
             type="button"
-            className="pro-btn"
+            className="pro-btn pro-mobile-secondary"
             onClick={() => onToggleWatch(activePane.target)}
             disabled={replayBlindMask}
           >
             {replayBlindMask ? '盲测中' : isWatched ? '已自选' : '加自选'}
           </button>
-          <button type="button" className="pro-btn" onClick={onToggleDark}>
+          <button type="button" className="pro-btn pro-mobile-secondary" onClick={onToggleDark}>
             {darkMode ? '浅色' : '深色'}
           </button>
           {fullscreen && <button className="pro-btn" onClick={()=>setPure(v=>!v)}>{pure?'恢复工具':'纯图模式'}</button>}
-          <button type="button" className="pro-btn" onClick={() => {setPure(false);setSideOpen(pure?true:!sideOpen)}}>
+          <button type="button" className="pro-btn pro-mobile-secondary" onClick={() => {setPure(false);setSideOpen(pure?true:!sideOpen)}}>
             {sideOpen && !pure ? '隐侧栏' : '显侧栏'}
           </button>
           <button type="button" className="pro-btn" onClick={toggleFullscreen}>
@@ -1889,7 +2186,10 @@ export default function ProChartTab({
         </div>
       </header>
 
-      <div className="pro-extras">
+      <div className={`pro-extras ${mobileToolsOpen ? 'is-mobile-open' : ''}`}>
+        <select className="pro-mobile-only" aria-label="复权" value={activePane.fqt} onChange={(e) => updateActivePane({ fqt: Number(e.target.value) as 0 | 1 | 2 })}>
+          <option value={1}>前复权</option><option value={0}>不复权</option><option value={2}>后复权</option>
+        </select>
         <select aria-label="坐标轴" value={axis} onChange={e=>setAxis(e.target.value)}>
           <option value="normal">线性</option><option value="logarithm">对数 Log</option><option value="percentage">百分比 %</option>
         </select>
@@ -1897,6 +2197,17 @@ export default function ProChartTab({
           <option value="candle_solid">实心蜡烛</option><option value="candle_stroke">空心蜡烛</option>
           <option value="ohlc">美国线 OHLC</option><option value="ha">平均 K 线 HA</option>
         </select>
+        <button type="button" className="pro-btn pro-mobile-only" onClick={onToggleDark}>{darkMode ? '浅色' : '深色'}</button>
+        <button type="button" className="pro-btn pro-mobile-only" onClick={() => setRefreshTick((v) => v + 1)}>刷新</button>
+        <button type="button" className="pro-btn pro-mobile-only" onClick={toggleActiveFullHistory} disabled={replayOpen}>
+          {activePane.fullHistory ? '全历史已开' : '全部历史'}
+        </button>
+        <button type="button" className="pro-btn pro-mobile-only" onClick={() => {setPure(false);setSideOpen(pure?true:!sideOpen)}}>
+          {sideOpen && !pure ? '隐侧栏' : '显侧栏'}
+        </button>
+        <button type="button" className="pro-btn pro-mobile-only" onClick={() => onToggleWatch(activePane.target)} disabled={replayBlindMask}>
+          {replayBlindMask ? '盲测中' : isWatched ? '已自选' : '加自选'}
+        </button>
         <button className="pro-btn" onClick={()=>{
           const chart=charts.current.get(activeId)
           if(!chart)return
@@ -1917,7 +2228,7 @@ export default function ProChartTab({
       {/* Immersive Bar Replay & Blind-Test Training Control Strip */}
       {replayOpen && (
         <section className="pro-replay-bar" aria-label="K线回放与盲测控制条">
-          <div className="pro-replay-top">
+          <div className={`pro-replay-top ${replayCfgOpen ? 'is-open' : ''}`}>
             <div className="pro-replay-group">
               <span className="pro-replay-title">
                 {replayBlindMask ? '盲测训练营（零未来函数）' : 'K 线回放练习（零未来函数）'}
@@ -2030,6 +2341,13 @@ export default function ProChartTab({
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                className={`pro-replay-chip pro-mobile-only ${replayCfgOpen ? 'active' : ''}`}
+                onClick={() => setReplayCfgOpen((v) => !v)}
+              >
+                {replayCfgOpen ? '收起点' : '起点/盲测'}
+              </button>
             </div>
 
             <div className="pro-replay-slider-wrap">
@@ -2152,7 +2470,7 @@ export default function ProChartTab({
 
             {replaySim.trades.length > 0 && (
               <div className="pro-sim-trades mono">
-                {replaySim.trades.slice(0, 6).map((tr, i) => (
+                {replaySim.trades.slice(0, 8).map((tr, i) => (
                   <span key={`${tr.idx}-${tr.side}-${i}`} className={`pro-sim-trade-chip ${tr.side === 'buy' ? 'is-buy' : 'is-sell'}`}>
                     {tr.side === 'buy' ? '买' : '卖'} {tr.price.toFixed(replayDecimals)}
                     {!replayBlindMask && ` (${tr.date.slice(2)})`}
@@ -2180,7 +2498,7 @@ export default function ProChartTab({
       {/* Main Pro Body: Left Drawing Rail + Center Chart Grid + Right SMC/Watchlist Panel */}
       <div className={`pro-body ${sideOpen && !pure ? 'with-side' : ''}`}>
         {/* Left Drawing Toolbar */}
-        <aside className="pro-draw-rail" aria-label="画线工具栏">
+        <aside className={`pro-draw-rail ${mobileDrawOpen || activeDrawTool !== 'cursor' ? 'is-mobile-open' : ''}`} aria-label="画线工具栏">
           <button className={`draw-btn ${mode!=='normal'?'active':''}`} title="磁铁吸附 · 关 / 弱 / 强" onClick={()=>setMode(mode==='normal'?'weak_magnet':mode==='weak_magnet'?'strong_magnet':'normal')}>
             {mode==='normal'?'磁关':mode==='weak_magnet'?'弱磁':'强磁'}
           </button>
@@ -2213,7 +2531,7 @@ export default function ProChartTab({
           {visiblePanes.map((p) => (
             <ProChartPane
               key={p.id}
-              workspace={{charts,form,axis,mode,settings,indicator,selectIndicator,deleteIndicator:()=>removeIndicator(indicator),notify}}
+              workspace={{charts,form,axis,mode,legendMode,onCycleLegend:cycleLegendMode,settings,indicator,selectIndicator,deleteIndicator:()=>removeIndicator(indicator),notify}}
               pane={p}
               isActive={p.id === activeId}
               dark={darkMode}
@@ -2231,7 +2549,15 @@ export default function ProChartTab({
               replayBlindMask={replayOpen && p.id === activePane.id && replayBlindMask}
               replayDecimals={replayDecimals}
               replayBarInfo={replayOpen && p.id === activePane.id ? replayBarInfo : null}
+              replaySimOverlay={
+                replayOpen && p.id === activePane.id
+                  ? { trades: replaySim.trades, shares: replaySim.shares, avgCost: replaySim.avgCost, curIdx: replayIdx }
+                  : null
+              }
               onFocus={() => setActiveId(p.id)}
+              onChangeSubInds={(next) =>
+                setPanes((prev) => prev.map((x) => (x.id === p.id ? { ...x, subInds: next } : x)))
+              }
               onChangeTf={(tf) =>
                 setPanes((prev) =>
                   prev.map((x) =>
