@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 
 // Exercise the same TypeScript modules as the browser without a second build tree.
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/live'; export * from './src/services/eastmoney';",
+  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/catalog'; export * from './src/data/books'; export * from './src/data/readingGuide'; export * from './src/services/live'; export * from './src/services/eastmoney';",
     resolveDir: process.cwd() },
   bundle: true, format: 'esm', write: false,
 });
@@ -103,4 +103,15 @@ test('historical lens sees only available dates and uses first subsequent close'
  assert.equal(outcome(prices,prices,'2024-01-02',1,'2024-01-07').status,'pending');
  assert.equal(outcome(prices,prices,'2024-01-02',1,'2024-02-02').change,0.2);
  assert.equal(outcome({days:[],values:{}},prices,'2024-01-02',1,'2024-02-02').status,'missing');
+});
+
+test('editions and work ratings stay distinct, all four-stage guides available',()=>{
+ assert.equal(api.isbnOf('7-115-25369-2'),'9787115253699');
+ assert.equal(api.isbnOf('9787115253690'),'');
+ const a={key:'9787115253699',title:'聪明的投资者',ratings:[{source:'NeoDB'}]};
+ const b={...a,ratings:[{source:'Open Library'}]};
+ const rows=api.editions([a,b,{...b,key:'9787115413598'}]);
+ assert.equal(rows.length,2);assert.equal(rows[0].ratings.length,2);
+ assert.equal(rows[1].ratings.length,1);
+ assert.equal(api.BOOKS.filter(b=>api.guide[b.id]).length,24);
 });

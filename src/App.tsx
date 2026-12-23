@@ -1,3 +1,4 @@
+import {version} from '../package.json';
 import { useFeed } from './services/live';
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
@@ -478,7 +479,7 @@ export default function App() {
         <div className="footer-inner">
           <div className="footer-brand-row">
             <span className="footer-mark">明 镜</span>
-            <span className="footer-tagline">v2.2.0 · 独立 · 客观 · 零广告</span>
+            <span className="footer-tagline">v{version} · 独立 · 客观 · 零广告</span>
           </div>
           <div className="footer-line">
             数据来源：Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · Damodaran · HumbleDollar · Monevator · Behavioural Investment · YouTube · 雪球深度 · X · 华尔街见闻

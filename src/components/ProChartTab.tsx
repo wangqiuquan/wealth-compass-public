@@ -1570,7 +1570,7 @@ export default function ProChartTab({
 
   const visiblePanes = replayOpen ? [activePane] : panes.slice(0, layout);
   const handleQuoteUpdate = useCallback((paneId: string, q: LiveQuote | null) => {
-    setQuotesMap((prev) => ({ ...prev, [paneId]: q }));
+    setQuotesMap(prev => q && !acceptsQuote(prev[paneId] ?? null,q) ? prev : { ...prev, [paneId]: q });
   }, []);
   const handleSmcUpdate = useCallback((paneId: string, smc: SmcOutput | null) => {
     setSmcMap((prev) => ({ ...prev, [paneId]: smc }));

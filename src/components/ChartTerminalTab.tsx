@@ -201,6 +201,9 @@ function MastersRoundtableBlock({
               </div>
             )}
             <p className="master-comment">{v.comment}</p>
+            <a className="link-arrow" href={'#books/'+encodeURIComponent(
+              v.name==='巴菲特与芒格'?'巴菲特致股东的信':v.source.match(/《([^》]+)》/)?.[1]??v.name
+            )}>查阅相关书目 →</a>
 
           </article>
         ))}
@@ -1846,7 +1849,7 @@ export function ChartTerminalTab({
                     <span><strong>参考价格锚：</strong>{deepHealth.priceAnchors.modeLabel}</span>
                     <span className="mono muted-sm">
                       {deepHealth.priceAnchors.grahamNumber !== null ? `格雷厄姆数 ¥${deepHealth.priceAnchors.grahamNumber.toFixed(dec)} · ` : ''}
-                      10Y国债锚 {deepHealth.priceAnchors.cn10yPct?.toFixed(2) ?? '缺失'}%
+                      10Y国债锚 {deepHealth.priceAnchors.cn10yPct == null ? '缺失' : deepHealth.priceAnchors.cn10yPct.toFixed(2)+'%'}
                     </span>
                   </div>
                   <div className="anchor-scale">
@@ -1989,7 +1992,7 @@ export function ChartTerminalTab({
                   <div className="sheet-sec-head">
                     <h3>真金白银分红与股息率对比</h3>
                     <span className="muted-sm mono">
-                      对比中国 10Y 国债 {deepHealth.priceAnchors.cn10yPct?.toFixed(2) ?? '缺失'}%
+                      对比中国 10Y 国债 {deepHealth.priceAnchors.cn10yPct == null ? '缺失' : deepHealth.priceAnchors.cn10yPct.toFixed(2)+'%'}
                     </span>
                   </div>
                   <div className="div-compare-box">

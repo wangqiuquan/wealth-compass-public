@@ -1,3 +1,4 @@
+import {Library,Reading,useShelf} from './Library';
 import React, { useMemo, useState } from 'react';
 import { BOOKS, BOOK_STAGES, CURATED_CHANNELS } from '../data/books';
 import type { BookStage, BookStatus } from '../types';
@@ -18,7 +19,13 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
   const [stage, setStage] = useState<'all' | BookStage>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | BookStatus>('all');
   const [channelPlatform, setChannelPlatform] = useState<'all' | 'YouTube' | '博客'>('all');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => {
+    const term = window.location.hash.split('/')[1] ?? '';
+    try { return decodeURIComponent(term).slice(0, 100); } catch { return ''; }
+  });
+  const [request,setRequest]=useState(() => query && !BOOKS.some(b=>b.title===query)?1:0);
+  const shelf=useShelf();
+  const search=(q:string)=>{setQuery(q);setRequest(n=>n+1);};
 
   const stats = useMemo(() => {
     let want = 0;
@@ -127,7 +134,9 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
           <input
             type="search"
             className="input search-sm"
-            placeholder="搜索书名 / 作者 / 标签…"
+            placeholder="书名 / 作者 / ISBN"
+            aria-label="图书搜索"
+            onKeyDown={e=>{if(e.key==='Enter' && !e.nativeEvent.isComposing)search(query);}}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -154,7 +163,8 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
         </div>
       </section>
 
-      {/* Crisp Book Shelf Grid */}
+      <Library query={query} shelf={shelf} request={request}/>
+      <h2 className="section-title">四阶精选 · {filtered.length} 本</h2>
       <div className="books-editorial-grid">
         {filtered.map((b) => {
           const st = bookStatus[b.id] || 'none';
@@ -184,6 +194,7 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
                 </p>
               </div>
 
+              <Reading b={b} search={search} shelf={shelf}/>
               <div className="book-ed-actions">
                 {([
                   ['want', '想读'],
@@ -208,7 +219,7 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
         })}
         {filtered.length === 0 && (
           <div className="empty-box" style={{ gridColumn: '1 / -1' }}>
-            没有符合筛选条件的书目，试试切换阶段或清空搜索框。
+            本地四阶书单没有匹配项。可清空筛选，或在上方搜索全品类。
           </div>
         )}
       </div>

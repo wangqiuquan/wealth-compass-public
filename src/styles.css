@@ -7231,3 +7231,16 @@ code {
 .obs-list small { display:block; margin-top:4px; font-size:12px; }
 .obs-list button[aria-pressed=true] { box-shadow:inset 0 -2px #8c2d19; color:#8c2d19; }
 .obs-list button:hover { background:rgba(140,45,25,0.05); }
+
+.library, .reading-note { font-size:14px; line-height:1.7; overflow-wrap:anywhere; }
+.library { scroll-margin-top:90px; }
+.library .text-tabs, .obs .text-tabs { flex-wrap:wrap; }
+.library .text-tab:disabled { opacity:0.6; cursor:default; }
+.library summary,.reading-note summary { cursor:pointer; color:#8c2d19; }
+.library .edition-group { min-width:0; }
+.library .book-ed-card { height:auto; margin-top:10px; }
+.library p,.reading-note p { margin:8px 0; }
+.reading-note { border-top:1px solid var(--rule); padding:10px 0; }
+.personal-rating { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0; }
+.personal-rating select,.personal-rating textarea { font:inherit; color:inherit; background:transparent; border:1px solid var(--rule); border-radius:2px; }
+.personal-rating textarea { width:100%; min-width:0; padding:6px; resize:vertical; }
