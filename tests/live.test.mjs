@@ -88,3 +88,19 @@ test('journal is idempotent and source failures do not close an episode',async()
  assert.equal(d.events[0].event,'exit');
  assert.equal(d.events[0].episode,a.events[0].episode);
 });
+
+test('historical lens sees only available dates and uses first subsequent close',async()=>{
+ const {maturity,replayAt,outcome}=await import('../scripts/verify.mjs');
+ assert.equal(maturity('2024-01-31',1),'2024-02-29');
+ const days=Array.from({length:26},(_,i)=>'2024-01-'+String(i+1).padStart(2,'0'));
+ const values=Object.fromEntries(days.map((k,i)=>[k,i+1]));
+ const sample={days,values};
+ const a=replayAt(sample,[],days[19]);
+ assert.equal(a.length,1);
+ values[days[20]]=1;
+ assert.deepEqual(replayAt(sample,[{d:days[21],pe:1}],days[19]),a);
+ const prices={days:['2024-01-02','2024-01-03','2024-02-02'],values:{'2024-01-02':50,'2024-01-03':10,'2024-02-02':12}};
+ assert.equal(outcome(prices,prices,'2024-01-02',1,'2024-01-07').status,'pending');
+ assert.equal(outcome(prices,prices,'2024-01-02',1,'2024-02-02').change,0.2);
+ assert.equal(outcome({days:[],values:{}},prices,'2024-01-02',1,'2024-02-02').status,'missing');
+});

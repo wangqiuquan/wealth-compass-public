@@ -1,3 +1,4 @@
+import { Validation } from './Validation';
 import { Observation } from './Observation';
 import React, { useMemo, useRef, useState } from 'react';
 import type { GlobalSnapshot, MasterStylePref, StockItem, StockStyle, WatchItem } from '../types';
@@ -401,6 +402,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
       </section>
 
       <Observation style={masterStyle} />
+      <Validation />
       {/* Filter Ledger */}
       <section className="filter-ledger">
         <div className="filter-bar-clean">

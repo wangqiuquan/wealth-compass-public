@@ -31,6 +31,12 @@ jobs:
       - run: npm ci
       - run: python scripts/scan.py
       - run: node scripts/observe.mjs
+      - name: Settle matured research records after close
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '12 10 * * 1-5'
+        continue-on-error: true
+        run: |
+          python scripts/history.py
+          node scripts/verify.mjs
       - name: Publish dated observations
         run: |
           git add public/data/research
