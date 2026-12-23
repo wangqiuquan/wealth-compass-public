@@ -460,6 +460,7 @@ export default function App() {
                 onChangeMasterStyle={setMasterStyle}
                 onToggleFavStock={toggleFavStock}
                 onOpenChart={openInChart}
+                onOpenProChart={openInProChart}
               />
             )}
             {tab === 'books' && (

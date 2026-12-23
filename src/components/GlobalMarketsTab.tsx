@@ -138,7 +138,19 @@ function plainVerdict(temp: number, erpPct: number, cn10y: number | null | undef
 }
 
 /** Crisp horizontal architectural scale (replaces rainbow semicircle gauge) */
-function EditorialScale({ temp, tone, regime, guidance }: { temp: number; tone: Tone; regime: string; guidance: string }) {
+function EditorialScale({
+  temp,
+  tone,
+  regime,
+  guidance,
+  kpis,
+}: {
+  temp: number;
+  tone: Tone;
+  regime: string;
+  guidance: string;
+  kpis: { label: string; value: string; sub: string }[];
+}) {
   const clamped = Math.max(0, Math.min(100, temp));
   const color = toneColor(tone);
   return (
@@ -172,6 +184,18 @@ function EditorialScale({ temp, tone, regime, guidance }: { temp: number; tone: 
         </div>
       </div>
       <p className="editorial-note">{guidance}</p>
+      <div className="markets-thermo-kpis">
+        {kpis.map((k) => (
+          <div key={k.label} className="markets-thermo-kpi">
+            <span>{k.label}</span>
+            <strong className="mono">{k.value}</strong>
+            <small>{k.sub}</small>
+          </div>
+        ))}
+      </div>
+      <p className="markets-thermo-foot">
+        右侧五项指标按权重加权合成综合温度（0°–100°）；用于评估长期赔率与仓位节奏，不预测短期涨跌。
+      </p>
     </div>
   );
 }
@@ -646,6 +670,28 @@ export function GlobalMarketsTab({ globalSnap, onJump }: Props) {
             tone={thermometer.tone}
             regime={thermometer.regime}
             guidance={thermometer.guidance}
+            kpis={[
+              {
+                label: '股债性价比 ERP',
+                value: `${(erp.current * 100).toFixed(2)}%`,
+                sub: `优于过去 ${Math.round(erp.percentile * 100)}% 时间`,
+              },
+              {
+                label: '两市成交额',
+                value: fmtYi(breadth.turnover_yi, 0),
+                sub: `上涨 ${breadth.up_count} / 下跌 ${breadth.down_count}`,
+              },
+              {
+                label: '两融余额',
+                value: margin ? fmtYi(margin.balance_yi, 0) : '—',
+                sub: '杠杆资金情绪参考',
+              },
+              {
+                label: '参考仓位纪律',
+                value: verdict.positionRef.match(/\d+%–\d+%/)?.[0] || '均衡配置',
+                sub: verdict.positionRef.replace(/^参考股票仓位\s*\d+%–\d+%/, '').replace(/[（）]/g, '') || '分批定投留足现金',
+              },
+            ]}
           />
 
           <div className="factor-ledger">

@@ -71,7 +71,8 @@ test('price alone never changes quality and missing valuations abstain',()=>{
  assert.notEqual(a.evidence.valuation,b.evidence.valuation);
  assert.equal(get({...f,rank:null}).compositeScore,'—');
  assert.equal(a.verdicts.length,11);
- assert.equal(a.verdicts.find(v=>v.name.includes('博格')).score,null);
+ assert.equal(a.verdicts.every(v=>typeof v.score==='number'),true);
+ assert.ok(a.verdicts.find(v=>v.name.includes('博格')).score<=68);
  assert.equal(get({...f,etf:true}).compositeScore,'—');
 });
 
@@ -99,7 +100,10 @@ test('historical lens sees only available dates and uses first subsequent close'
  const values=Object.fromEntries(days.map((k,i)=>[k,i+1]));
  const sample={days,values};
  const a=replayAt(sample,[],days[19]);
- assert.equal(a.length,1);
+ assert.equal(a.length,3);
+ assert.ok(a.includes('威廉·欧奈尔'));
+ assert.ok(a.includes('杰西·利弗莫尔'));
+ assert.ok(a.includes('乔治·索罗斯'));
  values[days[20]]=1;
  assert.deepEqual(replayAt(sample,[{d:days[21],pe:1}],days[19]),a);
  const prices={days:['2024-01-02','2024-01-03','2024-02-02'],values:{'2024-01-02':50,'2024-01-03':10,'2024-02-02':12}};

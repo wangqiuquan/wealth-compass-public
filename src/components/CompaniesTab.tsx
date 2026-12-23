@@ -13,6 +13,7 @@ interface Props {
   onChangeMasterStyle: (pref: MasterStylePref) => void;
   onToggleFavStock: (code: string) => void;
   onOpenChart?: (item: WatchItem) => void;
+  onOpenProChart?: (item: WatchItem) => void;
 }
 
 type StyleFilter = 'all' | StockStyle;
@@ -305,7 +306,7 @@ function RevenueProfitBarChart({ stock }: { stock: StockItem }) {
   );
 }
 
-export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMasterStyle, onToggleFavStock, onOpenChart }: Props) {
+export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMasterStyle, onToggleFavStock, onOpenChart, onOpenProChart }: Props) {
   const stocks = globalSnap.stocks;
   const th = globalSnap.thermometer;
   const masterMap = useMemo(() => {
@@ -432,7 +433,19 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
         </div>
       </section>
 
-      <Observation style={masterStyle} />
+      <Observation
+        style={masterStyle}
+        onOpenChart={onOpenChart}
+        onOpenProChart={onOpenProChart}
+        archiveCodes={new Set(stocks.map((s) => s.code))}
+        onSelectArchiveStock={(code) => {
+          const found = stocks.find((s) => s.code === code);
+          if (found) {
+            setSelectedCode(found.code);
+            requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+          }
+        }}
+      />
       <Validation />
       {/* Filter Ledger */}
       <section className="filter-ledger">
@@ -588,6 +601,23 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                         }
                       >
                         打开 K 线看盘 →
+                      </button>
+                    )}
+                    {(selected.exch === 'SH' || selected.exch === 'SZ') && onOpenProChart && (
+                      <button
+                        type="button"
+                        className="btn-soft"
+                        onClick={() =>
+                          onOpenProChart({
+                            code: selected.code,
+                            name: selected.name,
+                            secid: `${selected.exch === 'SH' ? '1' : '0'}.${selected.code}`,
+                            exch: selected.exch as 'SH' | 'SZ',
+                            isEtf: false,
+                          })
+                        }
+                      >
+                        专业看盘 →
                       </button>
                     )}
                     <button

@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {useFeed} from '../services/live';
 import {evaluateFacts, interpret, type Facts} from '../services/research';
-import type {MasterStylePref} from '../types';
+import type {MasterStylePref, WatchItem} from '../types';
 
 type Pick=Facts & {name:string;id:string;change:number;peGrid:number[]};
 export type Quote={price:number;change:number;stamp:string};
@@ -12,6 +12,12 @@ type Snapshot={
 };
 const clock=(s:string)=>s.slice(5,16).replace('T',' ');
 const events:Record<string,string>={enter:'入选',change:'判断变化',exit:'退出'};
+
+function idToWatchItem(id:string, name:string): WatchItem | null {
+  const [code, exch] = id.split('.');
+  if (!code || (exch !== 'SH' && exch !== 'SZ')) return null;
+  return { code, name, secid: `${exch === 'SH' ? '1' : '0'}.${code}`, exch, isEtf: false };
+}
 export async function quotes(rows:{id:string}[]){
   const map:Record<string,Quote>={};
   const symbols=rows.map(x=>x.id.split('.')[1].toLowerCase()+x.id.split('.')[0]);
@@ -27,7 +33,19 @@ export async function quotes(rows:{id:string}[]){
   return map;
 }
 
-export function Observation({style}:{style:MasterStylePref}){
+export function Observation({
+  style,
+  onOpenChart,
+  onOpenProChart,
+  archiveCodes,
+  onSelectArchiveStock,
+}:{
+  style:MasterStylePref;
+  onOpenChart?: (item: WatchItem) => void;
+  onOpenProChart?: (item: WatchItem) => void;
+  archiveCodes?: Set<string>;
+  onSelectArchiveStock?: (code: string) => void;
+}){
   const [snap,setSnap]=useState<Snapshot>();
   const [failed,setFailed]=useState(false);
   const [live,setLive]=useState<Record<string,Quote>>({});
@@ -79,14 +97,51 @@ export function Observation({style}:{style:MasterStylePref}){
         {snap.asOf?.[k]&&<> · 候选筛选于 {clock(snap.asOf[k])}</>}</p>)}
       <p>沪深北与深港通股票。A 股以同行正 PE 排序，同行不足 15 家时用 A 股样本，港股用港股通样本。仅保留经营有据、综合分至少 60 且无已识别风险的样本。A 股最多 8 家，每行业最多 2 家，港股最多 4 家。与单股五年估值分位口径不同。规则 {snap.rule}。</p>
     </details>
-    <div className="obs-list">{data.map(({x,d,q,f})=><button type="button" key={x.id} aria-pressed={selected?.x.id===x.id} onClick={()=>setFocus(x.id)}>
-      <strong>{x.name} · {d.score??'—'}</strong><small>{x.id} · {f.price} {x.id.endsWith('.HK')?'HKD':'CNY'}</small>
-      <small>{q?'报价 '+q.stamp.slice(4).replace(/(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/,'$1-$2 $3:$4:$5'):'扫描价 '+x.date}</small>
-    </button>)}</div>
-    {selected?<><p><strong>{selected.x.name} · {selected.d.label}</strong>　{selected.d.why} · 财报 {selected.f.reportDate} · 指标覆盖 {selected.d.coverage}%</p>
-      <details><summary>各流派判断与待核实问题</summary>
-      {interpret(selected.f,selected.d).map(v=><p key={v.id}><strong>{v.name} · {v.badge}</strong>　{v.comment} <small>{v.source}</small></p>)}</details></>:<p>本轮没有符合条件的候选公司。</p>}
+    <div className="obs-list">{data.map(({x,d,q,f})=>{
+      const watch = idToWatchItem(x.id, x.name);
+      const code = x.id.split('.')[0];
+      const inArchive = Boolean(archiveCodes?.has(code));
+      const isSel = selected?.x.id === x.id;
+      return <div key={x.id} className={`obs-card ${isSel?'is-selected':''}`}>
+        <button type="button" className="obs-card-body" aria-pressed={isSel} onClick={()=>setFocus(x.id)}>
+          <strong>{x.name} · {d.score??'—'}</strong>
+          <small>{x.id} · {f.price} {x.id.endsWith('.HK')?'HKD':'CNY'}</small>
+          <small>{q?'报价 '+q.stamp.slice(4).replace(/(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/,'$1-$2 $3:$4:$5'):'扫描价 '+x.date}</small>
+        </button>
+        <div className="obs-card-actions">
+          {watch && onOpenChart && <button type="button" className="obs-mini-btn is-ink" onClick={()=>onOpenChart(watch)}>看盘</button>}
+          {watch && onOpenProChart && <button type="button" className="obs-mini-btn" onClick={()=>onOpenProChart(watch)}>专业</button>}
+          {!watch && inArchive && onSelectArchiveStock && <button type="button" className="obs-mini-btn" onClick={()=>onSelectArchiveStock(code)}>看档案</button>}
+          {!watch && !inArchive && <span className="obs-mini-muted">{x.id.endsWith('.HK')?'港股':'北交'} · 仅报价</span>}
+        </div>
+      </div>;
+    })}</div>
+    {selected?<><div className="obs-selected-head">
+        <p><strong>{selected.x.name} · {selected.d.label}</strong>　{selected.d.why} · 财报 {selected.f.reportDate} · 指标覆盖 {selected.d.coverage}%</p>
+        {(() => {
+          const w = idToWatchItem(selected.x.id, selected.x.name);
+          const scode = selected.x.id.split('.')[0];
+          if (w && (onOpenChart || onOpenProChart)) {
+            return <div className="obs-head-btns">
+              {onOpenChart && <button type="button" className="obs-mini-btn is-ink" onClick={()=>onOpenChart(w)}>进入看盘 →</button>}
+              {onOpenProChart && <button type="button" className="obs-mini-btn" onClick={()=>onOpenProChart(w)}>专业看盘 →</button>}
+            </div>;
+          }
+          if (archiveCodes?.has(scode) && onSelectArchiveStock) {
+            return <button type="button" className="obs-mini-btn" onClick={()=>onSelectArchiveStock(scode)}>查看档案 →</button>;
+          }
+          return null;
+        })()}
+      </div>
+      <details open><summary>各流派判断与待核实问题</summary>
+      {interpret(selected.f,selected.d).map(v=><p key={v.id}><strong>{v.name} · {v.badge}{v.score!==null?` · ${v.score}分`:''}</strong>　{v.comment} <small>{v.source}</small></p>)}</details></>:<p>本轮没有符合条件的候选公司。</p>}
     <details><summary>最近的入选、变化和退出</summary>
-    {snap.recent.filter(x=>x.style===style).slice(0,20).map(x=><p key={x.episode+x.at}>{clock(x.at)} · {x.name} · {events[x.event]} · {x.price}　{x.reason}</p>)}</details>
+    {snap.recent.filter(x=>x.style===style).slice(0,20).map(x=>{
+      const rw = idToWatchItem(x.id, x.name);
+      return <p key={x.episode+x.at} className="obs-recent-row">
+        <span>{clock(x.at)} · {x.name} · {events[x.event]} · {x.price}　{x.reason}</span>
+        {rw && onOpenChart && <button type="button" className="obs-inline-jump" onClick={()=>onOpenChart(rw)}>看盘 →</button>}
+      </p>;
+    })}</details>
   </section>;
 }

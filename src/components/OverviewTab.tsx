@@ -329,7 +329,11 @@ export function OverviewTab({
   const topicMap = new Map(newsSnap.topics.map((t) => [t.id, t]));
   const picks = pickIds.map((id) => itemMap.get(id)).filter((x): x is NewsItem => Boolean(x));
   const leadPick = picks[0] || null;
-  const sidePicks = picks.slice(1, 6);
+  const leftSubPicks = picks.slice(1, 3);
+  const rightPicks = picks.slice(3, 6);
+  const leadTakeaways = (leadPick?.takeaways_zh || [])
+    .filter((t) => t && t.trim() && t.trim() !== (leadPick?.summary_zh || '').trim())
+    .slice(0, 2);
 
   const aPlain =
     th.temperature < 40
@@ -565,76 +569,115 @@ export function OverviewTab({
             </button>
           </div>
 
-          <div className="lead-split-grid">
-            {/* Lead Story */}
-            <article className="lead-story" onClick={() => onOpenNews(leadPick)}>
-              {leadPick.thumbnail && (
-                <div className="story-thumb">
-                  <img src={leadPick.thumbnail} alt={leadPick.title_zh || leadPick.title} loading="lazy" />
-                  <span className="thumb-tag">VIDEO</span>
+          <div className={`lead-split-grid ${rightPicks.length ? '' : 'is-single'}`}>
+            {/* Primary Column: Lead Story + 2 Balanced Sub-stories */}
+            <div className="lead-primary-col">
+              <article className="lead-story" onClick={() => onOpenNews(leadPick)}>
+                {leadPick.thumbnail && (
+                  <div className="story-thumb">
+                    <img src={leadPick.thumbnail} alt={leadPick.title_zh || leadPick.title} loading="lazy" />
+                    <span className="thumb-tag">VIDEO</span>
+                  </div>
+                )}
+                <div className="story-eyebrow-row">
+                  <span className="accent-ink">{platformLabel(leadPick.platform)}</span>
+                  <span className="sep">/</span>
+                  <span>{topicMap.get(leadPick.topic)?.label || kindLabel(leadPick.kind)}</span>
+                  {leadPick.read_minutes ? (
+                    <>
+                      <span className="sep">/</span>
+                      <span className="mono">{leadPick.read_minutes} 分钟阅读</span>
+                    </>
+                  ) : null}
+                  {leadPick.has_full_article && (!leadPick.full_expires_at || leadPick.full_expires_at >= todayDateKey()) && (
+                    <>
+                      <span className="sep">/</span>
+                      <span className="full-tag">站内全文</span>
+                    </>
+                  )}
+                </div>
+                <h3 className="lead-story-title">{leadPick.title_zh || leadPick.title}</h3>
+                <p className="lead-story-deck">
+                  {leadPick.summary_zh || leadPick.takeaways_zh?.[0] || leadPick.summary}
+                </p>
+                {leadTakeaways.length > 0 && (
+                  <ul className="lead-takeaways">
+                    {leadTakeaways.map((tk, i) => (
+                      <li key={i}>{tk}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="story-byline">
+                  <span>{leadPick.author}</span>
+                  <span className="mono">{leadPick.published_date}</span>
+                </div>
+              </article>
+
+              {leftSubPicks.length > 0 && (
+                <div className="lead-sub-grid">
+                  {leftSubPicks.map((it, idx) => {
+                    const tp = topicMap.get(it.topic);
+                    return (
+                      <article key={it.id} className="lead-sub-card" onClick={() => onOpenNews(it)}>
+                        <div className="story-eyebrow-row">
+                          <span className="sec-story-idx mono">{String(idx + 2).padStart(2, '0')}</span>
+                          <span>{platformLabel(it.platform)}</span>
+                          {tp && (
+                            <>
+                              <span className="sep">/</span>
+                              <span>{tp.label}</span>
+                            </>
+                          )}
+                        </div>
+                        <h4>{it.title_zh || it.title}</h4>
+                        <p className="clamp-2">{it.takeaways_zh?.[0] || it.summary_zh || it.summary}</p>
+                        <div className="story-byline">
+                          <span>{it.author}</span>
+                          <span className="mono">{it.published_date}</span>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               )}
-              <div className="story-eyebrow-row">
-                <span className="accent-ink">{platformLabel(leadPick.platform)}</span>
-                <span className="sep">/</span>
-                <span>{topicMap.get(leadPick.topic)?.label || kindLabel(leadPick.kind)}</span>
-                {leadPick.read_minutes ? (
-                  <>
-                    <span className="sep">/</span>
-                    <span className="mono">{leadPick.read_minutes} 分钟阅读</span>
-                  </>
-                ) : null}
-                {leadPick.has_full_article && (!leadPick.full_expires_at || leadPick.full_expires_at >= todayDateKey()) && (
-                  <>
-                    <span className="sep">/</span>
-                    <span className="full-tag">站内全文</span>
-                  </>
-                )}
-              </div>
-              <h3 className="lead-story-title">{leadPick.title_zh || leadPick.title}</h3>
-              <p className="lead-story-deck">
-                {leadPick.summary_zh || leadPick.takeaways_zh?.[0] || leadPick.summary}
-              </p>
-              <div className="story-byline">
-                <span>{leadPick.author}</span>
-                <span className="mono">{leadPick.published_date}</span>
-              </div>
-            </article>
-
-            {/* 5 Secondary Stories separated cleanly by hairlines */}
-            <div className="secondary-stories">
-              {sidePicks.map((it, idx) => {
-                const tp = topicMap.get(it.topic);
-                const pts = it.engagement?.points || it.engagement?.likes;
-                return (
-                  <article key={it.id} className="sec-story" onClick={() => onOpenNews(it)}>
-                    <span className="sec-story-idx mono">{String(idx + 2).padStart(2, '0')}</span>
-                    <div className="sec-story-body">
-                      <div className="story-eyebrow-row">
-                        <span>{platformLabel(it.platform)}</span>
-                        {tp && (
-                          <>
-                            <span className="sep">/</span>
-                            <span>{tp.label}</span>
-                          </>
-                        )}
-                      </div>
-                      <h4>{it.title_zh || it.title}</h4>
-                      <p className="clamp-2">{it.takeaways_zh?.[0] || it.summary_zh || it.summary}</p>
-                      <div className="story-byline">
-                        <span>{it.author} · {it.published_date}</span>
-                        {pts ? <span className="mono">{fmtCompact(pts)} 互动</span> : null}
-                      </div>
-                    </div>
-                    {it.thumbnail && (
-                      <div className="sec-story-thumb">
-                        <img src={it.thumbnail} alt="" loading="lazy" />
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
             </div>
+
+            {/* Secondary Stories separated cleanly by hairlines */}
+            {rightPicks.length > 0 && (
+              <div className="secondary-stories">
+                {rightPicks.map((it, idx) => {
+                  const tp = topicMap.get(it.topic);
+                  const pts = it.engagement?.points || it.engagement?.likes;
+                  return (
+                    <article key={it.id} className="sec-story" onClick={() => onOpenNews(it)}>
+                      <span className="sec-story-idx mono">{String(idx + 4).padStart(2, '0')}</span>
+                      <div className="sec-story-body">
+                        <div className="story-eyebrow-row">
+                          <span>{platformLabel(it.platform)}</span>
+                          {tp && (
+                            <>
+                              <span className="sep">/</span>
+                              <span>{tp.label}</span>
+                            </>
+                          )}
+                        </div>
+                        <h4>{it.title_zh || it.title}</h4>
+                        <p className="clamp-2">{it.takeaways_zh?.[0] || it.summary_zh || it.summary}</p>
+                        <div className="story-byline">
+                          <span>{it.author} · {it.published_date}</span>
+                          {pts ? <span className="mono">{fmtCompact(pts)} 互动</span> : null}
+                        </div>
+                      </div>
+                      {it.thumbnail && (
+                        <div className="sec-story-thumb">
+                          <img src={it.thumbnail} alt="" loading="lazy" />
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
       )}
