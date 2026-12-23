@@ -12,7 +12,21 @@ export interface SearchCandidate extends WatchItem {
   typeLabel: string;
 }
 
+export interface BookLevel {
+  price: number | null
+  lots: number | null
+}
+
+export interface OrderBook {
+  bids: BookLevel[]
+  asks: BookLevel[]
+  outside: number | null
+  inside: number | null
+}
+
 export interface LiveQuote {
+  book?: OrderBook
+  tradeDate?: string
   code: string;
   name: string;
   secid: string;
@@ -133,7 +147,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T
   }
 }
 
-async function fetchJsonWithFallback<T>(url: string, callbackParam = 'cb'): Promise<T> {
+export async function fetchJsonWithFallback<T>(url: string, callbackParam = 'cb'): Promise<T> {
   try {
     return await fetchJsonWithTimeout<T>(url, 8000);
   } catch {
@@ -141,7 +155,7 @@ async function fetchJsonWithFallback<T>(url: string, callbackParam = 'cb'): Prom
   }
 }
 
-function safeNum(v: unknown): number | null {
+export function safeNum(v: unknown): number | null {
   if (v === null || v === undefined || v === '' || v === '-') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
@@ -214,6 +228,7 @@ function searchViaTencentSmartbox(query: string): Promise<SearchCandidate[]> {
   return new Promise((resolve) => {
     const script = document.createElement('script');
     script.async = true;
+    script.referrerPolicy = 'no-referrer';
     script.src = `https://smartbox.gtimg.cn/s3/?v=2&q=${encodeURIComponent(query)}&t=all&r=${Date.now()}`;
     let done = false;
     const win = window as unknown as { v_hint?: string };
@@ -328,6 +343,55 @@ export async function searchAShareAndEtf(query: string): Promise<SearchCandidate
    2. Live Quote: Tencent qt.gtimg.cn primary (GBK decoded) + EastMoney fallback
    ========================================================================== */
 
+const BOOK_FIELDS = 'f19,f20,f17,f18,f15,f16,f13,f14,f11,f12,f31,f32,f33,f34,f35,f36,f37,f38,f39,f40,f49,f161';
+
+function parseBook(
+  get: (i: number) => unknown,
+  bid: number,
+  ask: number,
+  step: number,
+  div: number,
+  outside: number,
+  inside: number,
+): OrderBook {
+  const side = (start: number) =>
+    Array.from({ length: 5 }, (_, i) => {
+      const index = start + i * step;
+      const price = safeNum(get(index));
+      const lots = safeNum(get(index + 1));
+      return {
+        price: price !== null && price > 0 ? price / div : null,
+        lots: lots !== null && lots > 0 ? lots : null,
+      };
+    });
+  return { bids: side(bid), asks: side(ask), outside: safeNum(get(outside)), inside: safeNum(get(inside)) };
+}
+
+// Only request a second snapshot if the Tencent book is incomplete.
+export async function supplementBook(q: LiveQuote): Promise<OrderBook | undefined> {
+  const book = q.book;
+  if (
+    !book ||
+    q.source !== 'tencent' ||
+    (book.inside !== null &&
+      book.outside !== null &&
+      [...book.asks, ...book.bids].every((l) => l.price !== null && l.lots !== null))
+  )
+    return book;
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(q.secid)}&fields=f59,${BOOK_FIELDS}`;
+  const resp = await fetchJsonWithTimeout<{ data?: Record<string, unknown> }>(url).catch(() => null);
+  if (!resp?.data) return book;
+  const d = resp.data;
+  const extra = parseBook((i) => d['f' + i], 19, 39, -2, 10 ** (safeNum(d.f59) ?? q.decimals), 49, 161);
+  // Do not combine different prices and volumes from two snapshots.
+  const complete = [...extra.asks, ...extra.bids].every((l) => l.price !== null && l.lots !== null);
+  return {
+    ...(complete ? extra : book),
+    outside: book.outside ?? extra.outside,
+    inside: book.inside ?? extra.inside,
+  };
+}
+
 async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
   const sym = secidToTencentSym(secid);
   const ctrl = new AbortController();
@@ -392,6 +456,8 @@ async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise
       peTtm: peTtm !== null && peTtm !== 0 ? peTtm : null,
       pbMrq: pbMrq !== null && pbMrq !== 0 ? pbMrq : null,
       roe: null,
+      tradeDate: p[30]?.slice(0,8),
+      book: parseBook(i => p[i],9,19,2,1,7,8),
       source: 'tencent',
       updatedAt: formatNowTime(),
     };
@@ -401,7 +467,7 @@ async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise
 }
 
 async function fetchQuoteViaEastMoney(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
-  const fields = 'f43,f44,f45,f46,f47,f48,f50,f57,f58,f59,f60,f116,f117,f127,f162,f167,f168,f169,f170,f173';
+  const fields = 'f43,f44,f45,f46,f47,f48,f50,f57,f58,f59,f60,f116,f117,f127,f162,f167,f168,f169,f170,f173,' + BOOK_FIELDS;
   const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(secid)}&fields=${fields}`;
   const resp = await fetchJsonWithFallback<{ data?: Record<string, unknown> }>(url, 'cb');
   const d = resp.data;
@@ -455,6 +521,7 @@ async function fetchQuoteViaEastMoney(secid: string, isEtfHint?: boolean): Promi
     peTtm: !isEtf && peRaw !== null && peRaw !== 0 ? peRaw / 100 : null,
     pbMrq: !isEtf && pbRaw !== null && pbRaw !== 0 ? pbRaw / 100 : null,
     roe: !isEtf && roeRaw !== null && roeRaw !== 0 ? roeRaw / 100 : null,
+    book: parseBook(i=>d['f'+i],19,39,-2,div,49,161),
     source: 'eastmoney',
     updatedAt: formatNowTime(),
   };

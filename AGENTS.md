@@ -5,7 +5,7 @@
 ## 1. 项目定位与隔离红线
 
 - **线上地址**：https://wangqiuquan.github.io/wealth-compass-public/
-- **Git 仓库**：https://github.com/wangqiuquan/wealth-compass-public（稳定基线标签：`v2.0-stable`，对应主提交 `98028a9`）
+- **Git 仓库**：https://github.com/wangqiuquan/wealth-compass-public（稳定基线标签：`v2.0-stable`，对应主提交 `862b5ec`）
 - **部署形态**：纯静态 React + TypeScript + Vite 前端托管在 GitHub Pages，行情/研报/公告/新闻由浏览器直连公开 CORS 接口；每日快照与近 7 天全文由 GitHub Actions 自动更新。
 - **严格隔离**：所有修改仅限本目录 `apps/wealth-compass-public/` 内。**严禁**修改父目录 ETF 主仓库的任何 tracked 文件或其他子应用（`x-digest-public`、`ashare-thermometer-public`、`gv100-public`）。提交推送前必须确认父目录 `git status -s` 仅包含 `?? apps/`。
 - **合规红线**：仅做公开信息整理、研究分析与教育工具，不托管资金、不构成买卖推荐/荐股；**严禁绕过任何反爬或验证码挑战**（如 SiteGround `sg-captcha` 必须合规跳过）。
@@ -82,3 +82,11 @@
 - `src/services/proOverlays.ts` 注册多空仓位、区间尺、矩形、文字、箭头和预警。仓位四点依次为入场、目标、止损、右边界。风险试算取账户购买力与最大风险约束中较小值，按 100 股取整，不含费用和滑点。
 - `src/components/useDrawings.tsx` 统一处理创建、恢复、选中、样式、锁定、Delete / Backspace、撤销重做、Shift 拖动、预警。旧版 `proDrawings` 仍可读取。预警仅在打开该标的或刷新行情时检查，系统通知按需授权。回放不写入实盘画线。
 - `src/components/ProIndicators.tsx` 管理指标芯片与参数，参数和窗格列表分别保存至 `mingjing.pro.indicators.v1`、`mingjing.pro.panes`。ProChartTab 管理原生全屏与视口回退、纯图、坐标、PNG 和 HA。HA 仅转换显示数据，SMC 和模拟成交用原始可见切片，禁止预先计算未来值。
+
+## 7. 普通看盘扩展（2026-12）
+
+- `src/services/eastmoney.ts` 的 LiveQuote.book 复用腾讯字段 7 / 8（外盘、内盘）和 9–28（买一至买五、卖一至卖五，单位手）。仅盘口不完整时补查 push2。若备源缺档，保留缺失状态，禁止以 0 填充或混合两组价量算委比。
+- `src/services/marketDepth.ts` 复用 no-referrer 请求封装。资金流按日期合并分时累计值与近十日数据，同日不重复计算，开盘前回退最近交易日。原始顺序为主力、小单、中单、大单、超大单。五日和十日合计均要求完整窗口。
+- 流通股东取 RPT_F10_EH_FREEHOLDERS。同一报告期按 HOLDER_RANK 排序。户数实测使用 RPT_HOLDERNUM_DET（带 AIL 后缀的表无配置）。主营 RPT_F10_FN_MAINOP 用类型 2 / 3 区分产品和地区。MBI_RATIO 与 GROSS_RPOFIT_RATIO 是小数比例，FREE_HOLDNUM_RATIO 和 HOLDER_NUM_RATIO 已为百分数。简介和概念来自 RPT_F10_ORG_BASICINFO。
+- `src/components/MarketDepth.tsx` 按标的独立加载盘口、资金、筹码与主营，ETF 跳过公司模块。`src/components/ChartEvents.tsx` 使用 NOTICE_DATE、EX_DIVIDEND_DATE 在日周月 K 线底部对齐披露和除权事件，随时间轴平移、缩放并合并相邻标记，详情保留实际日期。不要用 REPORT_DATE 替代披露日。
+- 资金流请求全部无数据时可用同一标签页内该标的 24 小时以内最后一次成功快照，必须标注缓存时间。不得把缓存当作当前报价计算占比。

@@ -1,3 +1,5 @@
+import MarketDepth from './MarketDepth';
+import { ChartEvents } from './ChartEvents';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AreaSeries,
@@ -423,6 +425,9 @@ export function ChartTerminalTab({
     ma60: true,
     ma250: false,
   });
+  const [showEvents, setShowEvents] = useState(true);
+  const eventChart = useRef<IChartApi | null>(null);
+  const [chartRevision, bumpChart] = useState(0);
   const [showBoll, setShowBoll] = useState(false);
   const [showVol, setShowVol] = useState(true);
   const [subPane, setSubPane] = useState<SubPaneKey>('macd');
@@ -536,12 +541,30 @@ export function ChartTerminalTab({
     setCostDraft(saved !== undefined && saved > 0 ? String(saved) : '');
   }, [target.secid, costLines]);
 
+  // Publish quotes independently of slower financial and valuation requests.
+  useEffect(() => {
+    let alive = true;
+    setQuote((prev) => (prev?.secid === target.secid ? prev : null));
+    fetchLiveQuote(target.secid, target.isEtf)
+      .then((q) => {
+        if (alive) setQuote(q);
+      })
+      .catch(() => {
+        if (alive) {
+          setQuote(null);
+          setChartErr('实时报价暂不可用');
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [target.secid, target.isEtf, refreshTick]);
+
   // Fetch symbol core data (quote, dailyBars, weeklyBars, financials + cashflow + dividends or ETF nav)
   useEffect(() => {
     let alive = true;
     setLoadingAnalysis(true);
     setChartErr(null);
-    setQuote(null);
     setDailyBars([]);
     setWeeklyBars([]);
     setFinancials([]);
@@ -557,7 +580,6 @@ export function ChartTerminalTab({
       );
 
     Promise.all([
-      fetchLiveQuote(target.secid, target.isEtf),
       fetchKline(target.secid, 101, 1, 280),
       fetchKline(target.secid, 102, 1, 265),
       target.isEtf ? fetchEtfNavEstimate(target.code) : fetchStockFinancials(target.code, target.exch).catch(() => []),
@@ -565,9 +587,8 @@ export function ChartTerminalTab({
       !target.isEtf ? fetchStockCashflow(target.code, target.exch) : Promise.resolve([]),
       !target.isEtf ? fetchStockDividends(target.code, target.exch) : Promise.resolve([]),
     ])
-      .then(([q, dBars, wBars, extra, vHist, cfRows, divRows]) => {
+      .then(([dBars, wBars, extra, vHist, cfRows, divRows]) => {
         if (!alive) return;
-        setQuote(q);
         setDailyBars(dBars);
         setWeeklyBars(wBars);
         if (target.isEtf) {
@@ -709,7 +730,7 @@ export function ChartTerminalTab({
 
     const chart: IChartApi = createChart(el, {
       width: el.clientWidth,
-      height: 410,
+      height: el.clientHeight,
       layout: {
         background: { type: ColorType.Solid, color: bg },
         textColor: text,
@@ -736,6 +757,8 @@ export function ChartTerminalTab({
       },
     });
 
+    eventChart.current = chart;
+    bumpChart((n) => n + 1);
     let priceSeries: ISeriesApi<'Candlestick'> | ISeriesApi<'Area'>;
     const barByTime = new Map<string | number, KlineBar>();
     const ptByTime = new Map<number, IntradayResult['points'][number]>();
@@ -963,13 +986,15 @@ export function ChartTerminalTab({
     void priceSeries;
 
     const ro = new ResizeObserver(() => {
-      if (mainChartEl.current) chart.applyOptions({ width: mainChartEl.current.clientWidth });
+      if (mainChartEl.current)
+        chart.applyOptions({ width: mainChartEl.current.clientWidth, height: mainChartEl.current.clientHeight });
       if (subChart && subChartEl.current) subChart.applyOptions({ width: subChartEl.current.clientWidth });
     });
     ro.observe(el);
 
     return () => {
       ro.disconnect();
+      eventChart.current=null;
       chart.remove();
       if (subChart) subChart.remove();
     };
@@ -1417,6 +1442,8 @@ export function ChartTerminalTab({
                 {isDailyPlus && (
                   <>
                     <span className="tool-sep" />
+                    {!target.isEtf && <button className={'ind-btn '+(showEvents?'active':'')} aria-pressed={showEvents}
+                      title="E 财报披露 · D 除权除息，非交易日对齐下一根 K 线" onClick={()=>setShowEvents(v=>!v)}>E/D 事件</button>}
                     <button
                       type="button"
                       className={`ind-btn full-history-btn ${fullHistory ? 'active' : ''}`}
@@ -1458,7 +1485,11 @@ export function ChartTerminalTab({
               </div>
             )}
             {chartErr && !loadingChart && <div className="chart-overlay chart-err">{chartErr}</div>}
-            <div ref={mainChartEl} className="chart-canvas-wrap" />
+            <div className="market-chart-frame">
+              <div ref={mainChartEl} className="chart-canvas-wrap" />
+              {!target.isEtf && isDailyPlus && showEvents &&
+                <ChartEvents key={target.secid} code={target.code} bars={bars} scale={eventChart} revision={chartRevision}/>}
+            </div>
             {timeframe !== 'intraday' && subPane !== 'none' && (
               <div className="chart-sub-section">
                 <span className="chart-sub-label mono">
@@ -1526,6 +1557,8 @@ export function ChartTerminalTab({
           )}
         </aside>
       </section>
+
+      <MarketDepth key={target.secid} target={target} quote={quote?.secid===target.secid?quote:null} tick={refreshTick}/>
 
       {/* Bottom Full-Width Plain-Chinese Fundamental / ETF Dashboard */}
       <section className="editorial-section chart-analysis-panel">
