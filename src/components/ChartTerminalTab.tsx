@@ -65,6 +65,7 @@ import {
   evaluateStockMasters,
   type MasterReport,
 } from '../services/masters';
+import { SAME_POOL_EMPIRICAL, fetchValidationSummary, fmtStatPct, type ValidationSummary } from '../services/validationStats';
 
 interface Props {
   globalSnap: GlobalSnapshot | null;
@@ -122,6 +123,26 @@ function MastersRoundtableBlock({
   stylePref: MasterStylePref;
   onChangeStyle: (pref: MasterStylePref) => void;
 }) {
+  const [valSummary, setValSummary] = useState<ValidationSummary | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchValidationSummary().then((s) => {
+      if (alive && s) setValSummary(s);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const g12 = valSummary?.graham12m;
+  const o12 = valSummary?.oneil12m;
+  const winTxt =
+    g12 && o12
+      ? `格雷厄姆 ${fmtStatPct(g12.winRate)} · 欧奈尔 ${fmtStatPct(o12.winRate)}`
+      : '格雷厄姆 51.0% · 欧奈尔 48.7%';
+  const ddTxt =
+    g12 && o12
+      ? `${fmtStatPct(g12.avgDd)} ~ ${fmtStatPct(o12.avgDd)}`
+      : '-26.5% ~ -32.9%';
   const colsClass = report.mode === 'etf' ? 'masters-grid-3' : 'masters-grid-6';
   return (
     <div className="sheet-section masters-section">
@@ -174,6 +195,77 @@ function MastersRoundtableBlock({
             </ul>
           )}
         </div>
+      </div>
+
+      {/* Empirical Credibility & Validation Strip */}
+      <div className="masters-credibility">
+        <div className="masters-cred-top">
+          <div className="masters-cred-title">
+            <span className="masters-cred-badge">评分可信度实证</span>
+            <strong>辅助筛查参考 · 不可直接跟单</strong>
+          </div>
+          {valSummary && (
+            <span className="mono muted-sm">
+              样本基准 {valSummary.cutoff} · 规则 {valSummary.rule}
+            </span>
+          )}
+        </div>
+        <div className="masters-cred-pills mono">
+          <div className="masters-cred-pill">
+            <span>12M 跑赢基准胜率</span>
+            <strong>{winTxt}</strong>
+          </div>
+          <div className="masters-cred-pill">
+            <span>历史平均最大回撤</span>
+            <strong className="down">{ddTxt}</strong>
+          </div>
+          <div className="masters-cred-pill">
+            <span>同池防陷阱实测 (12M)</span>
+            <strong>
+              低PE中位 {fmtStatPct(SAME_POOL_EMPIRICAL.lowPeMedian, true)} vs 中位PE {fmtStatPct(SAME_POOL_EMPIRICAL.midPeMedian, true)}
+            </strong>
+          </div>
+          <div className="masters-cred-pill">
+            <span>上线无偏前向跟踪</span>
+            <strong>
+              已归档 {valSummary?.tracking ?? '—'} 条 · 到期 {valSummary?.settledForwardCount ?? 0} 条
+            </strong>
+          </div>
+        </div>
+        <details className="masters-cred-details">
+          <summary>查看实证拆解：能信什么 / 不能信什么 / 怎么用</summary>
+          <div className="masters-cred-cols">
+            <div className="masters-cred-col is-ok">
+              <strong>可信度较高的用途</strong>
+              <ul>
+                <li>30 秒排雷体检：快速标出扣非虚胖、经营现金流背离、高负债与 ETF 高溢价风险。</li>
+                <li>多维交叉核对：防止只盯单一低 PE 或单根均线产生盲区。</li>
+                <li>缩短研究清单：把全市场筛成 10–20 只候选后再做精读。</li>
+              </ul>
+            </div>
+            <div className="masters-cred-col is-warn">
+              <strong>明确失灵与风险边界</strong>
+              <ul>
+                <li>
+                  12M 跑赢基准胜率仅约 48.7%–51.0%（接近抛硬币）；平均超额（如{' '}
+                  {g12 ? fmtStatPct(g12.avgExcess, true) : '+11.5%'}）受精选池幸存者偏差与少数大牛股右尾拉动。
+                </li>
+                <li>
+                  防不住低估值陷阱：同池 {SAME_POOL_EMPIRICAL.samples12m} 个 12M 扩展窗口样本中，低 PE 高分组中位收益{' '}
+                  {fmtStatPct(SAME_POOL_EMPIRICAL.lowPeMedian, true)}（胜率 {fmtStatPct(SAME_POOL_EMPIRICAL.lowPePosRate)}）反输中位估值组{' '}
+                  {fmtStatPct(SAME_POOL_EMPIRICAL.midPeMedian, true)}
+                  {g12?.worst ? `（最差案例如 ${g12.worst.name} ${fmtStatPct(g12.worst.excess, true)}）` : ''}。
+                </li>
+                <li>
+                  上线后无幸存者偏差的前向跟踪尚未到期结算；且财务指标无法识别管理层诚信、政策剧变与护城河瓦解。
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p className="masters-cred-rule">
+            建议用法：仅作初筛与排雷（决策参考权重 ≤ 40%）；实盘买入前须核实 F10 主营构成、最新公告与商业模式，并做好分散与仓位纪律。
+          </p>
+        </details>
       </div>
 
       {/* Individual Distilled Master Verdicts */}

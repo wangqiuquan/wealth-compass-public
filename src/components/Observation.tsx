@@ -1,6 +1,7 @@
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {useFeed} from '../services/live';
 import {evaluateFacts, interpret, type Facts} from '../services/research';
+import {fetchValidationSummary, fmtStatPct, type ValidationSummary} from '../services/validationStats';
 import type {MasterStylePref, WatchItem} from '../types';
 
 type Pick=Facts & {name:string;id:string;change:number;peGrid:number[]};
@@ -50,6 +51,12 @@ export function Observation({
   const [failed,setFailed]=useState(false);
   const [live,setLive]=useState<Record<string,Quote>>({});
   const [focus,setFocus]=useState('');
+  const [valSummary,setValSummary]=useState<ValidationSummary|null>(null);
+  useEffect(()=>{
+    let alive=true;
+    fetchValidationSummary().then(s=>{if(alive&&s)setValSummary(s);});
+    return ()=>{alive=false;};
+  },[]);
   useFeed('scans',60,true,async current=>{
     try{
       const res=await fetch('./data/research/latest.json',{cache:'no-store',referrerPolicy:'no-referrer'});
@@ -91,6 +98,18 @@ export function Observation({
     <div className="section-head"><h2 className="section-title">圆桌动态观察</h2>
       <span className="muted-sm">{failed?'更新失败 · ':age>25*60000?'历史快照 · ':''}最近扫描 {clock(snap.at)} 北京时间</span></div>
     <p className="muted-sm">盘中约每 15 分钟扫描 · 候选报价约 45 秒刷新 · 价格变化按上次横向 PE 分布估算。研究样本仅供比较。</p>
+    <div className="obs-cred-strip mono">
+      <strong>实证提示：</strong>
+      仅作研究初筛（历史回放 12M 跑赢基准胜率{' '}
+      {valSummary?.oneil12m && valSummary?.graham12m
+        ? `${fmtStatPct(valSummary.oneil12m.winRate)}–${fmtStatPct(valSummary.graham12m.winRate)}`
+        : '48.7%–51.0%'}
+      ，平均回撤{' '}
+      {valSummary?.graham12m && valSummary?.oneil12m
+        ? `${fmtStatPct(valSummary.graham12m.avgDd)} ~ ${fmtStatPct(valSummary.oneil12m.avgDd)}`
+        : '-26.5% ~ -32.9%'}
+      ，上线前向已归档 {valSummary?.tracking ?? '—'} 条 / 到期 {valSummary?.settledForwardCount ?? 0} 条，切勿按高分直接跟单）
+    </div>
     <details><summary>各市场覆盖与筛选规则</summary>
       {counts.map(([k,v])=><p key={k}>{k} · 行情日 {v.asof||'未知'} · 通过数据检查 {v.screened} / {v.total} · 零成交 {v.halted}{v.noQuote==null?' · 缺数或 PE 不适用 '+v.missing:
         ' · 行情缺失或过期 '+v.noQuote+' · 财报或 ROE 缺失 '+v.noReport+' · PE 缺失或为零 '+v.noPe+' · 负 PE '+v.nonPositive}
