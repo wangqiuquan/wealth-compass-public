@@ -5,7 +5,7 @@ import { ANTI_SCAM_CHECKLIST, GLOSSARY, ROADMAP_STEPS } from '../data/academy';
 import { toneColor } from '../format';
 
 interface Props {
-  globalSnap: GlobalSnapshot;
+  globalSnap: GlobalSnapshot | null;
   doneSteps: Set<string>;
   onToggleStep: (stepId: string) => void;
   onJump: (tab: TabKey) => void;
@@ -237,7 +237,7 @@ function RiskQuiz({ globalSnap, onJump }: { globalSnap: GlobalSnapshot; onJump: 
           <span><i className="leg-box" style={{ background: '#8C2D19' }} />白马/科技 {profile.growth}%</span>
         </div>
         <p className="editorial-note" style={{ marginTop: 14 }}>
-          {profile.note} <strong>实时温度联动：</strong>{aTip}；{usTip}（{globalSnap.us_sentiment.regime}）。
+          {profile.note} <strong>市场快照联动：</strong>{aTip}；{usTip}（{globalSnap.us_sentiment.regime}）。
         </p>
         <div className="inline-actions">
           <button type="button" className="link-arrow" onClick={() => onJump('markets')}>查看指数估值表 →</button>
@@ -449,7 +449,8 @@ export function ToolsAcademyTab({ globalSnap, doneSteps, onToggleStep, onJump }:
             <button type="button" className={`text-tab ${tool === 'scam' ? 'active' : ''}`} onClick={() => setTool('scam')}>防骗红线自检</button>
           </div>
           {tool === 'dca' && <DcaCalculator />}
-          {tool === 'risk' && <RiskQuiz globalSnap={globalSnap} onJump={onJump} />}
+          {tool === 'risk' && !globalSnap && <p>风险测评需要市场快照，请稍后重试。</p>}
+          {tool === 'risk' && globalSnap && <RiskQuiz globalSnap={globalSnap} onJump={onJump} />}
           {tool === 'fire' && <FireCalculator />}
           {tool === 'scam' && <ScamChecklist />}
         </section>

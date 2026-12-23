@@ -26,6 +26,8 @@ export interface OrderBook {
 
 export interface LiveQuote {
   book?: OrderBook
+  tradeStamp?: string
+  navInfo?: EtfNavInfo | null
   tradeDate?: string
   code: string;
   name: string;
@@ -73,7 +75,7 @@ export interface IntradayResult {
 }
 
 export interface EtfNavInfo {
-  nav: number;
+  nav: number | null;
   estNav: number | null;
   navDate: string;
   estTime: string;
@@ -135,13 +137,29 @@ export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 8
   });
 }
 
+// Share simultaneous lookups across panes and pause an unavailable history endpoint.
+let historyRetryAt = 0;
+const pending = new Map<string,Promise<unknown>>();
+function sharedRequest<T>(key: string, load:()=>Promise<T>): Promise<T> {
+  const existing = pending.get(key);
+  if (existing) return existing as Promise<T>;
+  const request = load().finally(()=>pending.delete(key));
+  pending.set(key,request);
+  return request;
+}
+
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T> {
+  const historical = url.includes('/fqkline/get?');
+  if (historical && Date.now()<historyRetryAt) throw new Error('历史源暂缓重试');
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { signal: ctrl.signal, referrerPolicy: 'no-referrer' });
+    const resp = await fetch(url, { cache:'no-store', signal: ctrl.signal, referrerPolicy: 'no-referrer' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return (await resp.json()) as T;
+  } catch (e) {
+    if (historical) historyRetryAt = Date.now() + 60000;
+    throw e;
   } finally {
     window.clearTimeout(timer);
   }
@@ -392,12 +410,21 @@ export async function supplementBook(q: LiveQuote): Promise<OrderBook | undefine
   };
 }
 
+// Validate the reference value against the provider's premium in percentage points.
+export function tencentNav(p: string[], price: number): EtfNavInfo | null {
+  const est = safeNum(p[78]), premium = safeNum(p[77]), nav = safeNum(p[81]);
+  const valid = est !== null && est > 0 && premium !== null &&
+    Math.abs((price / est - 1) * 100 - premium) < 0.02;
+  if (!valid && !(nav && nav > 0)) return null;
+  return { nav: nav && nav > 0 ? nav : null, estNav: valid ? est : null, navDate:'', estTime:p[30] };
+}
+
 async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
   const sym = secidToTencentSym(secid);
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 7000);
   try {
-    const resp = await fetch(`https://qt.gtimg.cn/q=${sym}`, { signal: ctrl.signal, referrerPolicy: 'no-referrer' });
+    const resp = await fetch(`https://qt.gtimg.cn/q=${sym}`, { cache:'no-store', signal: ctrl.signal, referrerPolicy: 'no-referrer' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const buf = await resp.arrayBuffer();
     let text = '';
@@ -457,6 +484,8 @@ async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise
       pbMrq: pbMrq !== null && pbMrq !== 0 ? pbMrq : null,
       roe: null,
       tradeDate: p[30]?.slice(0,8),
+      tradeStamp: /^\d{14}$/.test(p[30]) ? p[30] : undefined,
+      navInfo: isEtf ? tencentNav(p, price) : null,
       book: parseBook(i => p[i],9,19,2,1,7,8),
       source: 'tencent',
       updatedAt: formatNowTime(),
@@ -467,7 +496,7 @@ async function fetchQuoteViaTencent(secid: string, isEtfHint?: boolean): Promise
 }
 
 async function fetchQuoteViaEastMoney(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
-  const fields = 'f43,f44,f45,f46,f47,f48,f50,f57,f58,f59,f60,f116,f117,f127,f162,f167,f168,f169,f170,f173,' + BOOK_FIELDS;
+  const fields = 'f43,f44,f45,f46,f47,f48,f50,f57,f58,f59,f60,f86,f116,f117,f127,f162,f167,f168,f169,f170,f173,' + BOOK_FIELDS;
   const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(secid)}&fields=${fields}`;
   const resp = await fetchJsonWithFallback<{ data?: Record<string, unknown> }>(url, 'cb');
   const d = resp.data;
@@ -479,6 +508,7 @@ async function fetchQuoteViaEastMoney(secid: string, isEtfHint?: boolean): Promi
   const decimals = Number(d.f59) || (isEtf ? 3 : 2);
   const div = Math.pow(10, decimals);
 
+  const stamp = Number(d.f86) > 0 ? new Date((Number(d.f86)+28800)*1000).toISOString().slice(0,19).replace(/\D/g,'') : undefined;
   const rawPrice = safeNum(d.f43);
   const rawPreClose = safeNum(d.f60) ?? rawPrice ?? 0;
   const price = (rawPrice !== null && rawPrice > 0 ? rawPrice : rawPreClose) / div;
@@ -522,12 +552,17 @@ async function fetchQuoteViaEastMoney(secid: string, isEtfHint?: boolean): Promi
     pbMrq: !isEtf && pbRaw !== null && pbRaw !== 0 ? pbRaw / 100 : null,
     roe: !isEtf && roeRaw !== null && roeRaw !== 0 ? roeRaw / 100 : null,
     book: parseBook(i=>d['f'+i],19,39,-2,div,49,161),
+    tradeStamp: stamp, tradeDate: stamp?.slice(0,8),
     source: 'eastmoney',
     updatedAt: formatNowTime(),
   };
 }
 
-export async function fetchLiveQuote(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
+export function fetchLiveQuote(secid:string,isEtfHint?:boolean) {
+  return sharedRequest('quote/'+secid,()=>loadQuote(secid,isEtfHint));
+}
+
+async function loadQuote(secid: string, isEtfHint?: boolean): Promise<LiveQuote> {
   try {
     return await fetchQuoteViaTencent(secid, isEtfHint);
   } catch {
@@ -680,7 +715,11 @@ async function fetchKlineViaEastMoney(
   return bars;
 }
 
-export async function fetchKline(
+export function fetchKline(secid:string,klt:number,fqt:0|1|2,limit=420) {
+  return sharedRequest([secid,klt,fqt,limit].join('/'),()=>loadKline(secid,klt,fqt,limit));
+}
+
+async function loadKline(
   secid: string,
   klt: number,
   fqt: 0 | 1 | 2,
@@ -768,12 +807,16 @@ function mergeAndSortFullBars(chunks: KlineBar[][]): KlineBar[] {
 
 /**
  * Fetch full A-share / ETF historical K-line from 1991-01-01 to today.
- * - Day (101): segmented every ~2.4 years, newest-to-oldest, up to 4 concurrent, stops early on consecutive empty windows.
+ * - Day (101): segmented every ~2.4 years, newest-to-oldest, up to 2 concurrent, stops early on consecutive empty windows.
  * - Week (102): 3 segments (~10-12 years each).
  * - Month (103): single request (640 bars covers 53+ years).
  * Preserves negative early qfq prices on high-dividend blue chips.
  */
-export async function fetchFullKline(
+export function fetchFullKline(secid:string,klt:101|102|103=101,fqt:0|1|2=1) {
+  return sharedRequest(['full',secid,klt,fqt].join('/'),()=>loadFull(secid,klt,fqt));
+}
+
+async function loadFull(
   secid: string,
   klt: 101 | 102 | 103,
   fqt: 0 | 1 | 2,
@@ -805,11 +848,12 @@ export async function fetchFullKline(
       const results = await Promise.allSettled(
         segs.map(([s, e]) => fetchTencentFqklineSegment(sym, 'week', s, e, adj)),
       );
+      if (results.some(r=>r.status==='rejected')) throw new Error('部分历史分段缺失');
       chunks = results
         .filter((r): r is PromiseFulfilledResult<KlineBar[]> => r.status === 'fulfilled')
         .map((r) => r.value);
     } else {
-      // Daily bars: 2.4-year (~876 day) segments from newest backwards, max 4 concurrent
+      // Daily bars: 2.4-year (~876 day) segments from newest backwards, max 2 concurrent
       const segDays = 876;
       const segsDesc: [string, string][] = [];
       let endCursor = new Date(today.getTime());
@@ -821,13 +865,12 @@ export async function fetchFullKline(
       }
 
       let consecutiveEmpty = 0;
-      const batchSize = 4;
+      const batchSize = 2;
       for (let i = 0; i < segsDesc.length; i += batchSize) {
         const batch = segsDesc.slice(i, i + batchSize);
         const results = await Promise.allSettled(
           batch.map(([s, e]) => fetchTencentFqklineSegment(sym, 'day', s, e, adj)),
         );
-        let sawError = false;
         let stopEarly = false;
         for (const r of results) {
           if (r.status === 'fulfilled') {
@@ -841,15 +884,15 @@ export async function fetchFullKline(
               }
             }
           } else {
-            sawError = true;
+            throw new Error('部分历史分段缺失');
           }
         }
         // Only stop early if we have already collected valid bars and hit consecutive empty windows
-        if (stopEarly || (!sawError && consecutiveEmpty >= 2 && chunks.length > 0)) {
+        if (stopEarly || (consecutiveEmpty >= 2 && chunks.length > 0)) {
           break;
         }
         // If an early batch returned all empty and no error (e.g. brand-new listing), stop after 2 consecutive empties
-        if (!sawError && consecutiveEmpty >= 2 && i >= batchSize) {
+        if (consecutiveEmpty >= 2 && i >= batchSize) {
           break;
         }
       }
@@ -859,7 +902,9 @@ export async function fetchFullKline(
     if (!merged.length) throw new Error('腾讯全历史K线为空');
     return merged;
   } catch {
-    return fetchKlineViaEastMoney(secid, klt, fqt, 8000, true);
+    const fallback = await fetchKlineViaEastMoney(secid, klt, fqt, 8000, true);
+    if (!fallback.length) throw new Error('历史 K 线暂缺');
+    return fallback;
   }
 }
 
@@ -1089,57 +1134,6 @@ export async function fetchStockDividends(code: string, exch: 'SH' | 'SZ'): Prom
   } catch {
     return [];
   }
-}
-
-export function fetchEtfNavEstimate(code: string): Promise<EtfNavInfo | null> {
-  return new Promise((resolve) => {
-    const script = document.createElement('script');
-    script.async = true;
-    script.referrerPolicy = 'no-referrer';
-    script.src = `https://fundgz.1234567.com.cn/js/${encodeURIComponent(code)}.js?rt=${Date.now()}`;
-    let done = false;
-    const prev = (window as unknown as Record<string, unknown>).jsonpgz;
-
-    const cleanup = () => {
-      if (timer) window.clearTimeout(timer);
-      script.remove();
-      (window as unknown as Record<string, unknown>).jsonpgz = prev;
-    };
-
-    const timer = window.setTimeout(() => {
-      if (done) return;
-      done = true;
-      cleanup();
-      resolve(null);
-    }, 4000);
-
-    (window as unknown as Record<string, unknown>).jsonpgz = (d: Record<string, unknown>) => {
-      if (done) return;
-      done = true;
-      cleanup();
-      const nav = safeNum(d?.dwjz);
-      const est = safeNum(d?.gsz);
-      if (nav === null || nav <= 0) {
-        resolve(null);
-        return;
-      }
-      resolve({
-        nav,
-        estNav: est !== null && est > 0 ? est : null,
-        navDate: String(d?.jzrq || ''),
-        estTime: String(d?.gztime || ''),
-      });
-    };
-
-    script.onerror = () => {
-      if (done) return;
-      done = true;
-      cleanup();
-      resolve(null);
-    };
-
-    document.head.appendChild(script);
-  });
 }
 
 export async function fetchZzshareValuationHistory(
@@ -1494,6 +1488,7 @@ export async function fetchLiveGlobalIndices(): Promise<Record<string, LiveGloba
   const timer = window.setTimeout(() => ctrl.abort(), 7000);
   try {
     const resp = await fetch(`https://qt.gtimg.cn/q=${syms}`, {
+      cache: 'no-store',
       signal: ctrl.signal,
       referrerPolicy: 'no-referrer',
     });

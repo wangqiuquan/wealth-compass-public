@@ -93,6 +93,7 @@ function Flows({ secid, tick, quote }: { secid: string; tick: number; quote: Liv
   const [cached, setCached] = useState(false);
   useEffect(() => {
     let live = true;
+    if (tick < 0) return;
     const key = 'mingjing.flow.' + secid;
     void fetchFlows(secid).then((rows) => {
       if (!live) return;
@@ -103,7 +104,8 @@ function Flows({ secid, tick, quote }: { secid: string; tick: number; quote: Liv
         if (rows.length) sessionStorage.setItem(key, JSON.stringify(fresh));
         else {
           const prior: Snapshot | null = JSON.parse(sessionStorage.getItem(key) ?? 'null');
-          if (prior && Array.isArray(prior.rows) && fresh.at - prior.at < 86400000) {
+          if (prior && Array.isArray(prior.rows) && fresh.at >= prior.at && fresh.at - prior.at < 15 * 60000 &&
+              new Date(fresh.at+28800000).getUTCDate() === new Date(prior.at+28800000).getUTCDate()) {
             setSnapshot(prior);
             setCached(true);
           }
@@ -127,7 +129,7 @@ function Flows({ secid, tick, quote }: { secid: string; tick: number; quote: Liv
   return (
     <>
       <div className="depth-totals">
-        <span>{last.stamp}{cached && snapshot && ' · 更新失败，缓存于 ' + new Date(snapshot.at).toLocaleString('zh-CN')}</span>
+        <span>{last.stamp}{!cached && !last.stamp.includes(':') && ' · 日频数据'}{cached && snapshot && ' · 更新失败，缓存于 ' + new Date(snapshot.at).toLocaleString('zh-CN')}</span>
         <span>净额 / 成交额占比</span>
       </div>
       {['主力', '超大单', '大单', '中单', '小单'].map((label, i) => {

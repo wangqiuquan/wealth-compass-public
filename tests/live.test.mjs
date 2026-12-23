@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+
+// Exercise the same TypeScript modules as the browser without a second build tree.
+const { outputFiles } = await build({
+  stdin: { contents: "export * from './src/services/live'; export * from './src/services/eastmoney';",
+    resolveDir: process.cwd() },
+  bundle: true, format: 'esm', write: false,
+});
+const api = await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
+
+test('Beijing session boundaries do not follow the computer time zone', () => {
+  const active = iso => api.inSession(Date.parse(iso+'+08:00'));
+  assert.equal(active('2026-12-23T09:30'),true);
+  assert.equal(active('2026-12-23T12:00'),false);
+  assert.equal(active('2026-12-23T13:00'),true);
+  assert.equal(active('2026-12-23T15:10'),false);
+  assert.equal(active('2026-12-26T10:00'),false);
+});
+
+test('overlap is replaced and late or empty responses cannot rewind history', () => {
+  const history = [{time:1,close:-4},{time:2,close:2}];
+  const next = api.mergeBars(history,[{time:2,close:3},{time:3,close:4}]);
+  assert.deepEqual(next.map(b=>b.close),[-4,3,4]);
+  assert.equal(next[1].pctChg,1.75);
+  assert.equal(api.mergeBars(next,history),next);
+  assert.equal(api.mergeBars(next,[]),next);
+});
+
+test('three-decimal ETF daily OHLC only replaces matching current bars', () => {
+  const bars = [{time:'2026-12-23',close:4.01,volume:1400}];
+  const q = {tradeDate:'20261223',price:4.008,open:4.028,high:4.041,low:4.007,volume:1422,amountYi:1};
+  const patch = (changes={},tf='101',fqt=1)=>api.preciseDaily(bars,{...q,...changes},tf,fqt);
+  assert.equal(api.quoteDay(q,'101',1)[0].label,'2026-12-23');
+  assert.equal(api.quoteDay(q,'101',2).length,0);
+  assert.equal(api.quoteDay(q,'5',1).length,0);
+  assert.equal(patch()[0].close,4.008);
+  assert.equal(patch()[0].high,4.041);
+  assert.equal(patch({tradeDate:'20261222'}),bars);
+  assert.equal(patch({volume:1200}),bars);
+  assert.equal(patch({},'101',2),bars);
+  assert.equal(patch({},'5'),bars);
+});
+
+test('ETF estimate must agree with quoted premium and cannot fall back to prior NAV', () => {
+  const fields = [];
+  fields[81]='4.0348';
+  assert.equal(api.tencentNav(fields,4.007).estNav,null);
+  fields[78]='4.0091'; fields[77]='-0.05';
+  assert.equal(api.tencentNav(fields,4.007).estNav,4.0091);
+  fields[77]='3';
+  assert.equal(api.tencentNav(fields,4.007).estNav,null);
+});

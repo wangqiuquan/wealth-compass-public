@@ -1,3 +1,4 @@
+import { useFeed } from './services/live';
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
@@ -51,6 +52,37 @@ const TICKER_SPEC: { id: string; label: string; isRate?: boolean }[] = [
   { id: 'usdcny', label: 'USD/CNY' },
 ];
 
+function useSnapshot<T extends GlobalSnapshot | NewsSnapshot>(kind:'global'|'news', retry:number) {
+  const [snapshot,setSnapshot] = useState<T | null>(null);
+  const [failed,setFailed] = useState(false);
+  useFeed(kind+'/'+retry, failed ? 60 : 600, true, async current => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(()=>controller.abort(),12000);
+    try {
+      const response = await fetch('./data/'+kind+'-snapshot.json',{cache:'no-cache',signal:controller.signal});
+      if (!response.ok) throw new Error(String(response.status));
+      const data = await response.json();
+      const valid = kind === 'global'
+        ? Array.isArray(data?.stocks) && Array.isArray(data?.global_assets) && Array.isArray(data?.indices)
+          && data.thermometer && data.us_sentiment && data.treasury && data.breadth && data.erp
+        : data?.stats && Array.isArray(data.items) && Array.isArray(data.topics);
+      if (!valid || !data.meta?.latest_date || !data.meta.generated_at) throw new Error('快照不完整');
+      if (current()) {
+        setSnapshot(prev=>prev?.meta.generated_at===data.meta.generated_at ? prev : data);
+        setFailed(false);
+      }
+    } catch {
+      if (current()) setFailed(true);
+    } finally { clearTimeout(timer); }
+  },false);
+  return {snapshot,failed};
+}
+
+const emptyNews: NewsSnapshot = {
+  meta:{generated_at:'',latest_date:'',version:'',new_this_run:0,translated_this_run:0},
+  topics:[],items:[],stats:{total_items:0,today_picks:[],by_topic:{},by_platform:{},by_kind:{},source_health:{}}
+};
+
 export default function App() {
   const [tab, setTab] = useState<TabKey>(() => parseHash().tab);
   const [chartTarget, setChartTarget] = useState<WatchItem | null>(() => {
@@ -59,10 +91,29 @@ export default function App() {
     const { exch, secid } = inferSecid(code);
     return { code, name: code, secid, exch, isEtf: inferIsEtf(code) };
   });
-  const [globalSnap, setGlobalSnap] = useState<GlobalSnapshot | null>(null);
-  const [newsSnap, setNewsSnap] = useState<NewsSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+  const [retry,setRetry] = useState(0);
+  const {snapshot:market,failed:globalError} = useSnapshot<GlobalSnapshot>('global',retry);
+  const {snapshot:newsSnap,failed:newsError} = useSnapshot<NewsSnapshot>('news',retry);
+  const [indices,setIndices] = useState<Awaited<ReturnType<typeof fetchLiveGlobalIndices>>>({});
+  const [indexRead,setIndexRead] = useState('');
+  const [indexFailed,setIndexFailed] = useState(false);
+  useFeed('world/'+retry,45,true,async current=>{
+    const next = await fetchLiveGlobalIndices();
+    if (!current()) return;
+    setIndexFailed(!Object.keys(next).length);
+    if (Object.keys(next).length) {
+      setIndices(next);
+      setIndexRead(new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}));
+    }
+  },false);
+  const globalSnap = useMemo(()=>market && ({
+    ...market,global_assets:market.global_assets.map(a=>{
+      const patch=indices[a.id];
+      if (!patch || (patch.date && patch.date < a.date)) return a;
+      return {...a,price:patch.price,change_1d:patch.change_1d,date:patch.date||a.date,
+        sparkline:[...(a.sparkline||[]).slice(0,-1),patch.price]};
+    })
+  }),[market,indices]);
   const [state, setState] = useState<UserState>(() => loadUserState());
   const [activeNews, setActiveNews] = useState<NewsItem | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -89,56 +140,6 @@ export default function App() {
     const t = window.setTimeout(() => setToast(null), 2600);
     return () => window.clearTimeout(t);
   }, [toast]);
-
-  useEffect(() => {
-    let alive = true;
-    Promise.all([
-      fetch('./data/global-snapshot.json', { cache: 'no-cache' }).then((r) => {
-        if (!r.ok) throw new Error(`全球数据加载失败 HTTP ${r.status}`);
-        return r.json() as Promise<GlobalSnapshot>;
-      }),
-      fetch('./data/news-snapshot.json', { cache: 'no-cache' }).then((r) => {
-        if (!r.ok) throw new Error(`资讯数据加载失败 HTTP ${r.status}`);
-        return r.json() as Promise<NewsSnapshot>;
-      }),
-    ])
-      .then(([g, n]) => {
-        if (!alive) return;
-        setGlobalSnap(g);
-        setNewsSnap(n);
-        setLoading(false);
-        // Overlay live/official closing quotes from Tencent so ticker tape & global grid stay exact
-        fetchLiveGlobalIndices().then((patches) => {
-          if (!alive || !Object.keys(patches).length) return;
-          setGlobalSnap((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              global_assets: prev.global_assets.map((a) => {
-                const patch = patches[a.id];
-                if (!patch) return a;
-                const spark = a.sparkline?.length ? [...a.sparkline.slice(0, -1), patch.price] : [patch.price];
-                return {
-                  ...a,
-                  price: patch.price,
-                  change_1d: patch.change_1d,
-                  date: patch.date || a.date,
-                  sparkline: spark,
-                };
-              }),
-            };
-          });
-        });
-      })
-      .catch((e: unknown) => {
-        if (!alive) return;
-        setErr(e instanceof Error ? e.message : '数据读取失败');
-        setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const switchTab = (next: TabKey) => {
     setTab(next);
@@ -286,6 +287,8 @@ export default function App() {
         ...spec,
         price: spec.isRate ? `${a.price.toFixed(2)}%` : fmtPrice(a.price),
         chg: a.change_1d,
+        status: indices[spec.id] && (!indices[spec.id].date || indices[spec.id].date! >= a.date)
+          ? (indexFailed ? '上次读取 ' : '读取 ')+indexRead : '快照 '+a.date,
       };
     }).filter((x): x is NonNullable<typeof x> => Boolean(x));
   }, [globalSnap]);
@@ -302,10 +305,10 @@ export default function App() {
                 <button
                   key={tk.id}
                   type="button"
-                  className="ticker-item"
+                  className="ticker-item" title={tk.status}
                   onClick={() => switchTab('markets')}
                 >
-                  <span className="ticker-name">{tk.label}</span>
+                  <span className="ticker-name">{tk.label}{tk.status.startsWith('快照') ? ' · 快照' : ''}</span>
                   <span className="ticker-price mono">{tk.price}</span>
                   <span className={`ticker-chg mono ${chgClass(tk.chg)}`}>
                     {fmtPct(tk.chg, 2, true)}
@@ -323,7 +326,7 @@ export default function App() {
           <div className="masthead-meta-left mono">
             {globalSnap ? globalSnap.meta.latest_date.replace(/-/g, '.') : 'DAILY EDITION'}
             <span className="masthead-dot">/</span>
-            每日三次更新
+            计划日更三次
           </div>
 
           <button type="button" className="masthead-title-btn" onClick={() => switchTab('overview')}>
@@ -368,23 +371,22 @@ export default function App() {
       </header>
 
       <main className={`main-wrap ${tab === 'pro' ? 'is-wide' : ''}`}>
-        {loading && (
-          <div className="state-box">
-            <p className="muted">正在读取最新市场与精选数据…</p>
+        {(globalError || newsError || indexFailed) && (
+          <div className="feed-note" role="status">
+            {[globalError && '全球快照',newsError && '资讯快照',indexFailed && '指数报价'].filter(Boolean).join('、')}
+            更新失败，已有内容保留上次数据。
+            <button className="btn-soft" onClick={()=>setRetry(v=>v+1)}>重新读取</button>
           </div>
         )}
-        {err && !loading && (
-          <div className="state-box error">
-            <h2>数据暂时无法加载</h2>
-            <p>{err}</p>
-          </div>
-        )}
-        {!loading && !err && globalSnap && newsSnap && (
-          <>
-            {tab === 'overview' && (
+        {((!globalSnap && !globalError && ['overview','markets','stocks'].includes(tab)) ||
+          (tab==='news' && !newsSnap && !newsError)) && <div className="state-box">正在读取快照…</div>}
+        {tab==='markets' && globalSnap && <div className="feed-note">市场快照 {formatTimeShort(globalSnap.meta.generated_at)}
+          {indexRead && ' · 部分指数读取于 '+indexRead+'（北京）'} · 各市场按当地交易日更新</div>}
+        <>
+            {tab === 'overview' && globalSnap && (
               <OverviewTab
                 globalSnap={globalSnap}
-                newsSnap={newsSnap}
+                newsSnap={newsSnap ?? emptyNews}
                 onOpenNews={openNews}
                 onJump={switchTab}
                 onOpenChart={openInChart}
@@ -431,9 +433,9 @@ export default function App() {
                 />
               </Suspense>
             )}
-            {tab === 'news' && (
+            {tab === 'news' && (newsSnap || newsError) && (
               <NewsHubTab
-                newsSnap={newsSnap}
+                newsSnap={newsSnap ?? emptyNews}
                 state={state}
                 onOpenNews={openNews}
                 onToggleRead={toggleReadNews}
@@ -442,13 +444,13 @@ export default function App() {
                 onToast={showToast}
               />
             )}
-            {tab === 'markets' && (
+            {tab === 'markets' && globalSnap && (
               <GlobalMarketsTab
                 globalSnap={globalSnap}
                 onJump={switchTab}
               />
             )}
-            {tab === 'stocks' && (
+            {tab === 'stocks' && globalSnap && (
               <CompaniesTab
                 globalSnap={globalSnap}
                 favStocks={new Set(state.favStocks)}
@@ -469,15 +471,14 @@ export default function App() {
                 onJump={switchTab}
               />
             )}
-          </>
-        )}
+        </>
       </main>
 
       <footer className="site-footer">
         <div className="footer-inner">
           <div className="footer-brand-row">
             <span className="footer-mark">明 镜</span>
-            <span className="footer-tagline">独立 · 客观 · 零广告 · 每日自动更新</span>
+            <span className="footer-tagline">v2.2.0 · 独立 · 客观 · 零广告</span>
           </div>
           <div className="footer-line">
             数据来源：Yahoo Finance · CNN Fear &amp; Greed · 蛋卷基金 · 东方财富(A股/港股/两融) · 新浪财经 · 腾讯行情 · Damodaran · HumbleDollar · Monevator · Behavioural Investment · YouTube · 雪球深度 · X · 华尔街见闻

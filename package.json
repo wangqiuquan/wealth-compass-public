@@ -1,10 +1,11 @@
 {
   "name": "wealth-compass-public",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/live.test.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },

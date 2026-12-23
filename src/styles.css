@@ -7207,3 +7207,18 @@ code {
   .depth-holder {grid-template-columns:1fr 52px 84px}
   .depth-flow {grid-template-columns:40px 1fr 82px 56px}
 }
+
+.feed-note, .source-health {
+  font-size: 12px;
+  line-height: 1.7;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.feed-note .btn-soft { margin-left: 8px; }
+.source-health summary { cursor:pointer; }
+.pro-pane-head .pro-src-tag { border: 0; padding: 0; color: var(--pt-muted); }
+.pro-pane-head .pro-pane-title { min-width: 0; gap: 3px 7px; }
+.pro-pane-head .pro-pane-tfs { max-width:100%; overflow-x:auto; }
+
+.pro-feed-warning { position:absolute; top:2px; right:6px; color:var(--pt-accent); background:var(--pt-bar); z-index:3; font-size:11px; pointer-events:none }

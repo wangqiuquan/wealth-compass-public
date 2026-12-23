@@ -1,3 +1,4 @@
+import { mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
 import { useDrawings } from './useDrawings'
 import { heikinAshi, registerProOverlays } from '../services/proOverlays'
 import { ProIndicators, readSettings, settingsKey, type Settings } from './ProIndicators'
@@ -16,7 +17,6 @@ import {
 import type { GlobalSnapshot, MasterStylePref, SavedDrawing, SmcPrefs, StockCashflowRow, StockDividendRow, StockFinancial, WatchItem } from '../types';
 import { chgClass, fmtPct } from '../format';
 import {
-  fetchEtfNavEstimate,
   fetchFullKline,
   fetchKline,
   fetchLiveQuote,
@@ -25,7 +25,6 @@ import {
   fetchStockFinancials,
   fetchZzshareValuationHistory,
   searchAShareAndEtf,
-  type EtfNavInfo,
   type KlineBar,
   type LiveQuote,
   type SearchCandidate,
@@ -48,7 +47,7 @@ import {
 import { computeSmc, type SmcBar, type SmcOutput } from '../services/smc';
 
 interface Props {
-  globalSnap: GlobalSnapshot;
+  globalSnap: GlobalSnapshot | null;
   initialTarget: WatchItem | null;
   watchlist: WatchItem[];
   darkMode: boolean;
@@ -178,7 +177,8 @@ const DEFAULT_PANES_POOL: WatchItem[] = [
 
 function klineBarToTimestamp(b: KlineBar): number {
   if (typeof b.time === 'number') {
-    return b.time * 1000;
+    // Numeric bar times encode a Beijing wall clock on the UTC axis used by the basic chart.
+    return (b.time - 8 * 3600) * 1000;
   }
   const m = String(b.time).match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return Date.now();
@@ -466,7 +466,7 @@ interface PaneProps {
   activeDrawTool: string;
   drawResetSignal: number;
   refreshTick: number;
-  fullRefreshKey: number;
+  autoRefresh: boolean;
   savedDrawings: SavedDrawing[];
   costPrice: number | null;
   replayActive?: boolean;
@@ -494,7 +494,7 @@ function ProChartPane({
   activeDrawTool,
   drawResetSignal,
   refreshTick,
-  fullRefreshKey,
+  autoRefresh,
   savedDrawings,
   costPrice,
   replayActive = false,
@@ -529,7 +529,8 @@ function ProChartPane({
   const replayPushRef = useRef<((data: KLineData) => void) | null>(null);
   const prevReplayIdxRef = useRef<number>(-1);
   const prevReplayResetRef = useRef<number>(-1);
-  const [quote, setQuote] = useState<LiveQuote | null>(null);
+  const [latestQuote, setQuote] = useState<LiveQuote | null>(null);
+  const quote = latestQuote?.secid === pane.target.secid ? latestQuote : null;
   const [barsMeta, setBarsMeta] = useState<BarsMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -619,107 +620,115 @@ function ProChartPane({
     pushSmcOverlay(chart);
   }, [dark, pushSmcOverlay]);
 
-  // Load normal symbol / timeframe / fqt (or fullHistory) data into chart when NOT in replay mode
-  const effectiveRefreshTick = pane.fullHistory ? 0 : refreshTick;
-  useEffect(()=>{
-    if (!pane.fullHistory || replayActive || !refreshTick) return
-    let live=true
-    fetchLiveQuote(pane.target.secid,pane.target.isEtf).then(q=>{
-      if(live){setQuote(q);onQuoteUpdate(pane.id,q)}
-    }).catch(()=>{})
-    return ()=>{live=false}
-  },[pane.fullHistory,pane.target.secid,refreshTick,replayActive])
+  const livePush = useRef<((bar: KLineData) => void) | null>(null);
+  const [quoteFailed, setQuoteFailed] = useState(false);
+  const [history, setHistory] = useState<KlineBar[]>([]);
+  const seriesKey = [pane.target.secid,pane.tf,pane.fqt,pane.fullHistory,replayActive].join('/');
+  const loaded = useRef('');
+  const rendered = useRef('');
   useEffect(() => {
+    setQuote(null);
+    setQuoteFailed(false);
+    onQuoteUpdate(pane.id,null);
+  },[pane.target.secid]);
+
+  useFeed([pane.target.secid,refreshTick,replayActive].join('/'),5,autoRefresh && !replayActive,async current=>{
     if (replayActive) return;
-    const chart = chartRef.current;
-    if (!chart) return;
-    let alive = true;
-    const tfSpec = PRO_TFS.find((t) => t.key === pane.tf) || PRO_TFS[3];
-    const useFull = Boolean(pane.fullHistory && isDailyOrAbove(pane.tf));
-    replayPushRef.current = null;
-    prevReplayIdxRef.current = -1;
-    prevReplayResetRef.current = -1;
+    try {
+      const q = await fetchLiveQuote(pane.target.secid,pane.target.isEtf);
+      if (!current()) return;
+      setQuote(q);
+      setQuoteFailed(false);
+      onQuoteUpdate(pane.id,q);
+    } catch { if (current()) setQuoteFailed(true); return false; }
+  });
 
+  useEffect(()=>{
+    loaded.current = '';
+    rendered.current = '';
+    livePush.current = null;
+    setHistory([]);
     setLoading(true);
+    if (replayActive) return;
     setErr(null);
+    setBarsMeta(null);
+    onBarsMetaUpdate(pane.id,null);
+    raw.current = [];
+    smcRef.current = null;
+    onSmcUpdate(pane.id,null);
+    prevReplayIdxRef.current = prevReplayResetRef.current = -1;
+    replayPushRef.current = null;
+  },[seriesKey]);
 
-    Promise.all([
-      fetchLiveQuote(pane.target.secid, pane.target.isEtf),
-      useFull
-        ? fetchFullKline(pane.target.secid, Number(tfSpec.key) as 101 | 102 | 103, pane.fqt)
-        : fetchKline(pane.target.secid, Number(tfSpec.key), pane.fqt, tfSpec.limit),
-    ])
-      .then(([q, bars]) => {
-        if (!alive || !chartRef.current) return;
-        setQuote(q);
-        decRef.current = q.decimals;
-        onQuoteUpdate(pane.id, q);
-
-        const meta: BarsMeta | null = bars.length
-          ? {
-              first: String(bars[0].time).slice(0, 7),
-              last: String(bars[bars.length - 1].time).slice(0, 7),
-              count: bars.length,
-              isFull: useFull,
-            }
-          : null;
-        setBarsMeta(meta);
-        onBarsMetaUpdate(pane.id, meta);
-
-        const kdata: KLineData[] = bars.map((b) => ({
-          timestamp: klineBarToTimestamp(b),
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-          volume: b.volume,
-          turnover: b.amount,
-        }));
-
-        raw.current=kdata
-        const smcBars: SmcBar[] = kdata.map((d) => ({
-          timestamp: d.timestamp,
-          open: d.open,
-          high: d.high,
-          low: d.low,
-          close: d.close,
-          volume: d.volume,
-        }));
-        const smcOut = computeSmc(smcBars, smcCfgRef.current);
-        smcRef.current = smcOut;
-        onSmcUpdate(pane.id, smcOut);
-
-        chart.setDataLoader({
-          getBars: ({ type, callback }) => {
-            if (type === 'init') callback(ha?heikinAshi(kdata):kdata, false);
-            else callback([], false);
-          },
-        });
-        chart.setSymbol({
-          ticker: pane.target.code,
-          pricePrecision: q.decimals,
-          volumePrecision: 0,
-        });
-        chart.setPeriod(tfSpec.period);
-
-        drawings.restoreSaved()
-
-        // Re-apply indicators
-        syncIndicators(chart, latestPane.current.mainInds, latestPane.current.subInds);
-        pushSmcOverlay(chart);
+  useFeed(seriesKey+'/'+refreshTick,15,autoRefresh && !replayActive,async current=>{
+    if (replayActive) return;
+    const first = loaded.current !== seriesKey;
+    const spec = PRO_TFS.find(t=>t.key===pane.tf)!;
+    const full = Boolean(pane.fullHistory && isDailyOrAbove(pane.tf));
+    try {
+      const rows = first && full
+        ? await fetchFullKline(pane.target.secid,Number(pane.tf) as 101|102|103,pane.fqt)
+        : await fetchKline(pane.target.secid,Number(pane.tf),pane.fqt,first?spec.limit:12);
+      if (!current()) return;
+      if (!rows.length) throw new Error('未返回 K 线');
+      loaded.current = seriesKey;
+      setHistory(prev=>first ? rows : mergeBars(prev,rows));
+      setErr(null);
+    } catch(e) {
+      if (current()) {
+        setErr(first ? '历史行情暂缺，请稍后重试' : '图表更新失败，保留上次数据');
         setLoading(false);
-      })
-      .catch((e: unknown) => {
-        if (!alive) return;
-        setErr(e instanceof Error ? e.message : '数据加载失败');
-        setLoading(false);
-      });
+      }
+      return false;
+    }
+  });
 
-    return () => {
-      alive = false;
+  const quoteOnly = Boolean(err && !history.length && !pane.fullHistory && !replayActive);
+  const marketBars = useMemo(()=>quoteOnly ? quoteDay(quote,pane.tf,pane.fqt)
+    : preciseDaily(history,quote,pane.tf,pane.fqt), [history,quote,quoteOnly,pane.tf,pane.fqt]);
+  useEffect(()=>{
+    const chart = chartRef.current;
+    if (replayActive || !chart || !marketBars.length || (!quoteOnly && loaded.current !== seriesKey)) return;
+    const bars = marketBars;
+    const meta: BarsMeta = {
+      first: bars[0].label.slice(0,7), last: bars[bars.length-1].label.slice(0,7),
+      count: bars.length, isFull: Boolean(pane.fullHistory && isDailyOrAbove(pane.tf))
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.target.secid, pane.tf, pane.fqt, pane.fullHistory, fullRefreshKey, effectiveRefreshTick, replayActive, ha]);
+    setBarsMeta(meta);
+    onBarsMetaUpdate(pane.id,meta);
+    const dec = quote?.decimals ?? (pane.target.isEtf ? 3 : 2);
+    decRef.current = dec;
+    const data = bars.map(b=>({
+      timestamp:klineBarToTimestamp(b),open:b.open,high:b.high,low:b.low,
+      close:b.close,volume:b.volume,turnover:b.amount
+    }));
+    const display = ha ? heikinAshi(data) : data;
+    const previous = raw.current;
+    raw.current = data;
+    const smc = computeSmc(data,smcCfgRef.current);
+    smcRef.current = smc;
+    onSmcUpdate(pane.id,smc);
+    const key = seriesKey+'/'+ha+'/'+dec+'/'+quoteOnly;
+    // The library accepts a replacement at the latest timestamp, then strictly newer bars.
+    if (rendered.current === key && livePush.current && previous.length &&
+        data[previous.length-1]?.timestamp === previous[previous.length-1].timestamp) {
+      for (const bar of display.slice(previous.length-1)) livePush.current(bar);
+    } else {
+      rendered.current = key;
+      livePush.current = null;
+      chart.setDataLoader({
+        getBars: ({type,callback}) => callback(type==='init' ? display : [],false),
+        subscribeBar: ({callback}) => { livePush.current = callback; },
+        unsubscribeBar: () => { livePush.current = null; },
+      });
+      chart.setSymbol({ticker:pane.target.code,pricePrecision:dec,volumePrecision:0});
+      chart.setPeriod(PRO_TFS.find(t=>t.key===pane.tf)!.period);
+      drawings.restoreSaved();
+      syncIndicators(chart,latestPane.current.mainInds,latestPane.current.subInds);
+    }
+    pushSmcOverlay(chart);
+    setLoading(false);
+  },[marketBars,seriesKey,ha,quote?.decimals]);
 
   // Bar Replay effect: strictly zero future data via slice + subscribeBar smooth append
   useEffect(() => {
@@ -852,7 +861,9 @@ function ProChartPane({
               {quote.price.toFixed(dec)} ({fmtPct(quote.changePct, 2, true)})
             </span>
           ) : null}
-          {!replayActive && quote?.source === 'tencent' && <span className="pro-src-tag mono">实时</span>}
+          {!replayActive && <span className="pro-src-tag mono" title={quote?.source === 'tencent' ? '腾讯财经' : '东方财富'}>
+            {quoteStatus(quote,autoRefresh,quoteFailed)}
+          </span>}
           {!replayActive && barsMeta?.isFull && (
             <span className="pro-full-badge mono">
               {barsMeta.first.slice(0, 4)}~{barsMeta.last.slice(0, 4)} · {barsMeta.count}根
@@ -884,7 +895,7 @@ function ProChartPane({
 
       <div className="pro-canvas-box">
         {loading && <div className="pro-canvas-mask mono">{pane.fullHistory ? '正在拉取全量历史 K 线…' : '加载 K 线中…'}</div>}
-        {err && !loading && <div className="pro-canvas-mask err">{err}</div>}
+        {err && !loading && <div className={marketBars.length && !replayActive ? 'pro-feed-warning' : 'pro-canvas-mask err'}>{quoteOnly && marketBars.length ? '历史暂缺，仅显示报价对应交易日' : err}</div>}
         {drawings.toolbar}
         <div ref={hostRef} className="pro-canvas-host" />
       </div>
@@ -935,8 +946,7 @@ export default function ProChartTab({
   const [activeDrawTool, setActiveDrawTool] = useState('cursor');
   const [drawResetSignal, setDrawResetSignal] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [fullRefreshKey, setFullRefreshKey] = useState(0);
-  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [autoRefresh, toggleAuto] = useAutoRefresh();
   const [fullscreen, setFullscreen] = useState(false);
   const terminalRef=useRef<HTMLDivElement>(null)
   const charts=useRef(new Map<string,Chart>())
@@ -984,7 +994,6 @@ export default function ProChartTab({
     cashflow: StockCashflowRow[];
     dividends: StockDividendRow[];
     valHistory: ValuationPoint[];
-    navInfo: EtfNavInfo | null;
   }
   const masterCacheRef = useRef<Map<string, MasterBundle>>(new Map());
   const [activeBundle, setActiveBundle] = useState<MasterBundle | null>(null);
@@ -1011,6 +1020,12 @@ export default function ProChartTab({
     let alive = true;
     setReplayPlaying(false);
     setReplayLoading(true);
+    fullReplayBarsRef.current = [];
+    setReplayKdata([]);
+    setReplayTotal(0);
+    setReplayIdx(0);
+    setReplayStartIdx(0);
+    setReplaySim(makeEmptySim(0,null));
     setReplayError(null);
     setSimWarn(null);
 
@@ -1359,7 +1374,7 @@ export default function ProChartTab({
     setActiveBundle(null);
     const hasCuratedVal =
       !t.isEtf &&
-      globalSnap.stocks.some(
+      globalSnap?.stocks.some(
         (s) => s.code === t.code && s.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 20,
       );
 
@@ -1370,8 +1385,7 @@ export default function ProChartTab({
       t.isEtf ? Promise.resolve([]) : fetchStockCashflow(t.code, t.exch),
       t.isEtf ? Promise.resolve([]) : fetchStockDividends(t.code, t.exch),
       !t.isEtf && !hasCuratedVal ? fetchZzshareValuationHistory(t.code, t.exch) : Promise.resolve([]),
-      t.isEtf ? fetchEtfNavEstimate(t.code) : Promise.resolve(null),
-    ]).then(([dBars, wBars, fin, cf, dv, vh, nav]) => {
+    ]).then(([dBars, wBars, fin, cf, dv, vh]) => {
       if (!alive) return;
       const bundle: MasterBundle = {
         dailyBars: dBars as KlineBar[],
@@ -1380,7 +1394,6 @@ export default function ProChartTab({
         cashflow: cf as StockCashflowRow[],
         dividends: dv as StockDividendRow[],
         valHistory: vh as ValuationPoint[],
-        navInfo: nav as EtfNavInfo | null,
       };
       masterCacheRef.current.set(t.secid, bundle);
       setActiveBundle(bundle);
@@ -1389,27 +1402,28 @@ export default function ProChartTab({
     return () => {
       alive = false;
     };
-  }, [sideOpen, sideTab, activePane.target, globalSnap.stocks]);
+  }, [sideOpen, sideTab, activePane.target, globalSnap?.stocks]);
 
   const activeMasterBundle = useMemo(() => {
-    if (!activeQuote || !activeBundle) return null;
+    if (!globalSnap || !activeQuote || !activeBundle || activeQuote.secid !== activePane.target.secid) return null;
     const t = activePane.target;
-    const tech = buildTechnicalDiagnosis(activeBundle.dailyBars, activeQuote);
+    const daily = preciseDaily(activeBundle.dailyBars,activeQuote,'101',1);
+    const tech = buildTechnicalDiagnosis(daily, activeQuote);
     if (t.isEtf) {
-      const idx = matchIndexForEtf(t.code, activeQuote.name || t.name, globalSnap.indices);
-      const em = buildEtfMetrics(activeQuote, activeBundle.weeklyBars, activeBundle.dailyBars, activeBundle.navInfo, idx);
+      const idx = matchIndexForEtf(t.code, activeQuote.name || t.name, globalSnap?.indices ?? []);
+      const em = buildEtfMetrics(activeQuote, activeBundle.weeklyBars, daily, activeQuote.navInfo ?? null, idx);
       const report = evaluateEtfMasters({
         quote: activeQuote,
         etfMetrics: em,
         matchedIndex: idx,
         techDiag: tech,
-        thermometerTemp: globalSnap.thermometer.temperature,
-        cn10y: globalSnap.treasury?.cn10y,
+        thermometerTemp: globalSnap?.thermometer.temperature,
+        cn10y: globalSnap?.treasury?.cn10y,
         stylePref: masterStyle,
       });
       return { report, deep: null as DeepHealthReport | null, costEval: null };
     }
-    const curatedMatch = globalSnap.stocks.find((s) => s.code === t.code) ?? null;
+    const curatedMatch = globalSnap?.stocks.find((s) => s.code === t.code) ?? null;
     const live = buildLiveStockAnalysis(activeQuote, activeBundle.financials, activeBundle.weeklyBars, curatedMatch, activeBundle.valHistory);
     const deep = buildDeepHealth({
       quote: activeQuote,
@@ -1421,7 +1435,7 @@ export default function ProChartTab({
       priceBands: live.priceBands,
       pe5yPct: live.pe5yPct,
       pb5yPct: live.pb5yPct,
-      cn10y: globalSnap.treasury?.cn10y,
+      cn10y: globalSnap?.treasury?.cn10y,
       sectorHint: curatedMatch?.sector || activeQuote.sector,
     });
     const report = evaluateStockMasters({
@@ -1433,7 +1447,7 @@ export default function ProChartTab({
       pb5yPct: live.pb5yPct,
       price5yPct: live.price5yPct,
       techDiag: tech,
-      thermometerTemp: globalSnap.thermometer.temperature,
+      thermometerTemp: globalSnap?.thermometer.temperature,
       stylePref: masterStyle,
     });
     const costEval =
@@ -1459,12 +1473,6 @@ export default function ProChartTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialTarget?.secid]);
 
-  // Auto-refresh timer (15s optional)
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const t = window.setInterval(() => setRefreshTick((v) => v + 1), 15000);
-    return () => window.clearInterval(t);
-  }, [autoRefresh]);
 
   useEffect(()=>{
     const change=()=>setFullscreen(document.fullscreenElement===terminalRef.current)
@@ -1854,17 +1862,16 @@ export default function ProChartTab({
               <button
                 type="button"
                 className={`pro-btn ${autoRefresh ? 'is-gold' : ''}`}
-                onClick={() => setAutoRefresh((v) => !v)}
-                title="盘中每 15 秒自动刷新"
+                onClick={toggleAuto}
+                title="盘中报价每 5 秒、图表每 15 秒刷新"
               >
-                {autoRefresh ? '15s刷新开' : '自动刷新'}
+                {autoRefresh ? '自动刷新中' : '恢复自动刷新'}
               </button>
               <button
                 type="button"
                 className="pro-btn"
                 onClick={() => {
                   setRefreshTick((v) => v + 1);
-                  if (activePane.fullHistory) setFullRefreshKey((v) => v + 1);
                 }}
               >
                 刷新
@@ -2039,13 +2046,19 @@ export default function ProChartTab({
               <input
                 type="range"
                 className="pro-replay-slider"
-                min={0}
+                min={replaySim.trades.length ? replayIdx : replayBlindMask ? replayStartIdx : 0}
+                title="交易后仅可向前播放，回退请先重置模拟"
                 max={Math.max(0, replayTotal - 1)}
                 value={Math.min(replayIdx, Math.max(0, replayTotal - 1))}
                 disabled={replayLoading || replayTotal <= 1}
                 onChange={(e) => {
                   const next = Number(e.target.value);
+                  if ((replaySim.trades.length && next < replayIdx) || (replayBlindMask && next < replayStartIdx)) return;
                   setReplayPlaying(false);
+                  if (next < replayIdx) {
+                    jumpReplayToIndex(next, {keepReveal:true});
+                    return;
+                  }
                   setReplayIdx(next);
                   if (!replayBlindMask && fullReplayBarsRef.current[next]) {
                     setReplayDateInput(String(fullReplayBarsRef.current[next].time).slice(0, 10));
@@ -2218,7 +2231,7 @@ export default function ProChartTab({
               activeDrawTool={activeDrawTool}
               drawResetSignal={drawResetSignal}
               refreshTick={refreshTick}
-              fullRefreshKey={fullRefreshKey}
+              autoRefresh={autoRefresh}
               savedDrawings={drawingsBySecid[p.target.secid] || []}
               costPrice={costLines[p.target.secid] ?? null}
               replayActive={replayOpen && p.id === activePane.id}

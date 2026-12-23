@@ -148,7 +148,7 @@ export async function fetchFlows(secid: string) {
   if (now && (!last || now.date >= last.date)) {
     if (now.date === last?.date) {
       days.pop();
-      now.ratios = last.ratios;
+      // Keep percentages from the same minute as the amounts.
     }
     days.push(now);
   }

@@ -701,7 +701,7 @@ export function buildEtfMetrics(
   const mdd3y = computeMaxDrawdown(wCloses.slice(-156));
   const volAnn = computeAnnualizedVol(dailyBars, 60, 244);
 
-  const estNav = navInfo?.estNav ?? navInfo?.nav ?? null;
+  const estNav = navInfo?.estNav ?? null;
   const premiumRate = estNav && estNav > 0 ? quote.price / estNav - 1 : null;
 
   const amt = quote.amountYi;
@@ -753,9 +753,9 @@ export function buildEtfMetrics(
 
   // 3. Volatility & Drawdown
   const volPct = (volAnn ?? 0) * 100;
-  const volBadge = volPct >= 28 ? '高波动' : volPct >= 16 ? '中等波动' : '相对稳健';
+  const volBadge = volAnn === null ? '样本不足' : volPct >= 28 ? '高波动' : volPct >= 16 ? '中等波动' : '相对稳健';
   const volTone: EtfMetrics['liquidityTone'] = volPct >= 28 ? 'warn' : volPct >= 16 ? 'mid' : 'low';
-  const volText = `近 60 日年化波动率 ${volPct.toFixed(1)}%；近 1 年最大回撤 ${mdd1y !== null ? (Math.abs(mdd1y) * 100).toFixed(1) : '—'}%${mdd3y !== null ? `，近 3 年最大回撤 ${(Math.abs(mdd3y) * 100).toFixed(1)}%` : ''}。买入前问自己：能接受账面临时浮亏这个幅度吗？`;
+  const volText = volAnn === null ? '历史数据不足，无法计算波动率。' : `近 60 日年化波动率 ${volPct.toFixed(1)}%；近 1 年最大回撤 ${mdd1y !== null ? (Math.abs(mdd1y) * 100).toFixed(1) : '—'}%${mdd3y !== null ? `，近 3 年最大回撤 ${(Math.abs(mdd3y) * 100).toFixed(1)}%` : ''}。买入前问自己：能接受账面临时浮亏这个幅度吗？`;
 
   // 4. Dollar-cost averaging fit
   const fitBadge = valBadge === '便宜可定投' ? '适合定投' : valBadge === '偏贵别追高' ? '控制仓位' : '按月攒股';
