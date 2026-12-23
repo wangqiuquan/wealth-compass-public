@@ -63,10 +63,10 @@ def test_merge_sets_read_minutes_engagement_and_preserves_cache() -> None:
     now = datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
     existing = [
         {
-            "id": "cached_old",
+            "id": update_news.item_id_of("https://example.com/cached", "Old Cached Item"),
             "title": "Old Cached Item",
             "summary": "Cached summary body text.",
-            "body_excerpt": "Cached summary body text.",
+            "body_excerpt": "Cached summary body text. " * 8,
             "title_zh": "旧缓存标题",
             "summary_zh": "旧缓存摘要",
             "url": "https://example.com/cached",
@@ -107,6 +107,7 @@ def test_merge_sets_read_minutes_engagement_and_preserves_cache() -> None:
     assert by_plat["hn"]["read_minutes"] >= 2
     assert by_plat["blog"]["title_zh"] == "旧缓存标题"
     assert by_plat["blog"]["summary_zh"] == "旧缓存摘要"
+    assert by_plat["blog"]["engagement"]["likes"] == 88
     assert by_plat["blog"]["read_minutes"] >= 1
 
 
@@ -178,3 +179,62 @@ def test_news_fail_closed_guard(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="shrink"):
         update_news.write_news_snapshot_atomic({"items": [{"id": "1"}]}, target)
     assert len(json.loads(target.read_text(encoding="utf-8"))["items"]) == 30
+
+def test_native_x_essay_precedes_teaser_and_survives_expiry(tmp_path, monkeypatch) -> None:
+    import httpx
+
+    monkeypatch.delenv("NEWS_SKIP_FX", raising=False)
+    monkeypatch.setattr(update_news, "ARTICLES_DIR", tmp_path)
+    now = datetime(2026, 12, 23, tzinfo=UTC)
+    url = "https://x.com/editor/status/12345"
+    teaser = "https://x.com/i/article/2222"
+    paragraph = "定投基金需要考虑汇率与长期成本。" * 65
+    payload = {"tweet": {
+        "text": teaser, "created_at": now.isoformat(), "author": {"screen_name": "Editor"},
+        "article": {"title": "指数基金的长期成本", "content": {"blocks": [
+            {"text": "第一章"}, {"text": " "}, {"text": paragraph}, {"text": paragraph * 13},
+        ]}},
+    }}
+    authors = [{"handle": "editor", "topic_hint": "index_dca", "long_only": True}]
+    rows = [{"url": url + "?a=abc&s=46", "_article_hint": True, "body": teaser}, {"url": url}]
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=payload))
+    with httpx.Client(transport=transport) as client:
+        raw, count = update_news.curate_x_posts(client, rows, authors, [])
+        assert count == len(raw) == 1
+        iid = update_news.item_id_of(url, "")
+        old = {"id": iid, "title": "原来的短导语", "body_excerpt": "导语" * 30, "kind": "community",
+               "url": url, "platform": "x", "published_at": now.isoformat()}
+        update_news._write_json_atomic(tmp_path / f"{iid}.json", {"paragraphs": ["原来的短导语"]})
+        items, new = update_news.normalize_and_merge(raw, [old], now=now)
+        assert not new and items[0]["kind"] == "essay" and items[0]["id"] == iid
+        assert items[0]["title"] == "指数基金的长期成本" and len(items[0]["body_excerpt"]) <= 1600
+        update_news.sync_full_articles(client, items, {iid: raw[0]["_raw_full_html"]}, now=now)
+        data = json.loads((tmp_path / f"{iid}.json").read_text(encoding="utf-8"))
+        assert data["paragraphs"] == ["第一章", paragraph, paragraph * 13]
+        assert items[0]["full_char_count"] > 12000
+        update_news.sync_full_articles(client, items, {}, now=now + timedelta(days=8))
+        assert not items[0]["has_full_article"] and not (tmp_path / f"{iid}.json").exists()
+        assert items[0]["source_char_count"] > 12000
+
+
+def test_x_challenge_stops_enrichment_and_does_not_cache_abstract(tmp_path, monkeypatch) -> None:
+    import httpx
+
+    monkeypatch.delenv("NEWS_SKIP_FX", raising=False)
+    monkeypatch.setattr(update_news, "ARTICLES_DIR", tmp_path)
+    cfg = json.loads(update_news.SOURCES_PATH.read_text(encoding="utf-8"))
+    calls = []
+
+    def challenge(req):
+        calls.append(req.url)
+        return httpx.Response(403, headers={"cf-mitigated": "challenge"})
+
+    with httpx.Client(transport=httpx.MockTransport(challenge)) as client:
+        raw, count = update_news.curate_x_posts(client, [], cfg["x_handles"], cfg["x_article_picks"])
+        assert len(calls) == 1 and count == 0
+        now = datetime(2026, 12, 23, tzinfo=UTC)
+        items, _ = update_news.normalize_and_merge(raw, [], now=now)
+        assert {"Noah", "Ruier"} <= {it["author"] for it in items}
+        update_news.sync_full_articles(client, items, {}, now=now)
+        assert not list(tmp_path.glob("*.json"))
+        assert all(not it["has_full_article"] for it in items)

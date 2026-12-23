@@ -4,6 +4,7 @@ import { todayDateKey } from '../format';
 
 interface Props {
   open: boolean;
+  source?: NewsItem;
   topics: TopicMeta[];
   onClose: () => void;
   onSave: (item: NewsItem) => void;
@@ -14,6 +15,11 @@ interface FxTweetResponse {
   tweet?: {
     url?: string;
     text?: string;
+    article?: {
+      title?: string;
+      content?: { blocks?: { text?: string }[] };
+      media_entities?: unknown[];
+    };
     created_at?: string;
     likes?: number;
     retweets?: number;
@@ -28,7 +34,7 @@ interface FxTweetResponse {
 
 type ClipPlatformKey = 'douyin' | 'taoguba' | 'xueqiu' | 'x' | 'blog';
 
-const MAX_CLIP_CHARS = 20000;
+const MAX_CLIP_CHARS = 60000;
 
 const CLIP_PLATFORM_OPTIONS: {
   id: ClipPlatformKey;
@@ -96,17 +102,24 @@ function normalizeParagraphs(raw: string): string {
     .join('\n\n');
 }
 
-export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
-  const [platform, setPlatform] = useState<ClipPlatformKey>('douyin');
-  const [url, setUrl] = useState('');
-  const [author, setAuthor] = useState('');
-  const [title, setTitle] = useState('');
+function readingMinutes(text: string): number {
+  const han = text.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
+  const words = text.match(/[a-z0-9]+(?:['’-][a-z0-9]+)*/gi)?.length ?? 0;
+  return Math.max(1, Math.ceil(han / 380 + words / 220));
+}
+
+export function ManualClipModal({ open, topics, onClose, onSave, source }: Props) {
+  const [platform, setPlatform] = useState<ClipPlatformKey>(source ? 'x' : 'douyin');
+  const [url, setUrl] = useState(source?.url ?? '');
+  const [author, setAuthor] = useState(source?.author ?? '');
+  const [title, setTitle] = useState(source?.title ?? '');
   const [body, setBody] = useState('');
-  const [topic, setTopic] = useState<string>(topics[0]?.id || 'macro');
+  const [topic, setTopic] = useState<string>(source?.topic || topics[0]?.id || 'macro');
   const [likes, setLikes] = useState<number | undefined>();
   const [retweets, setRetweets] = useState<number | undefined>();
   const [replies, setReplies] = useState<number | undefined>();
-  const [publishedAt, setPublishedAt] = useState<string>('');
+  const [publishedAt, setPublishedAt] = useState<string>(source?.published_at ?? '');
+  const [hasMedia, setHasMedia] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
 
@@ -130,8 +143,9 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
   const platformMeta =
     CLIP_PLATFORM_OPTIONS.find((p) => p.id === platform) || CLIP_PLATFORM_OPTIONS[0];
   const parsedX = parseXUrl(url);
+  const links = [...new Set(url.match(/https?:\/\/(?:www\.)?(?:x|twitter)\.com\/\w+\/status\/\d+/gi) || [])];
   const charCount = body.length;
-  const estMinutes = Math.max(1, Math.round(body.trim().length / 320));
+  const estMinutes = readingMinutes(body);
 
   const resetAndClose = () => {
     setUrl('');
@@ -158,24 +172,38 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
     setFetching(true);
     setFeedback(null);
     try {
-      const resp = await fetch(`https://api.fxtwitter.com/${parsed.handle}/status/${parsed.id}`);
+      const resp = await fetch(`https://api.fxtwitter.com/${parsed.handle}/status/${parsed.id}`, {
+        referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(12000),
+      });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as FxTweetResponse;
       const tw = data.tweet;
-      if (!tw || !tw.text) throw new Error('未能解析推文正文');
+      if (!tw) throw new Error('未能解析推文正文');
+      const paragraphs = tw.article?.content?.blocks?.map(b => b.text?.trim()).filter(Boolean) || [];
+      const content = normalizeParagraphs(paragraphs.join('\n\n') || tw.text || '');
+      if (!content || (!paragraphs.length && (tw.article || content.includes('/i/article/')))) {
+        setFeedback({ tone: 'warn', text: '只取得了导语，请打开原帖复制正文后保存。' });
+        return;
+      }
+      if (content.length > MAX_CLIP_CHARS) {
+        setFeedback({ tone: 'warn', text: '文章超过 60,000 字，请手动选取要保存的段落。' });
+        return;
+      }
       const authorLabel = tw.author?.name
         ? `${tw.author.name} (@${tw.author.screen_name || parsed.handle})`
         : `@${parsed.handle}`;
-      const cleanText = tw.text.replace(/\s+/g, ' ').trim();
+      const cleanText = content.replace(/\s+/g, ' ').trim();
       setPlatform('x');
+      setUrl(`https://x.com/${parsed.handle}/status/${parsed.id}`);
       setAuthor(authorLabel);
-      setTitle(cleanText.length > 56 ? `${cleanText.slice(0, 56)}…` : cleanText);
-      setBody(tw.text.trim().slice(0, MAX_CLIP_CHARS));
+      setTitle(tw.article?.title?.trim() || (cleanText.length > 56 ? `${cleanText.slice(0, 56)}…` : cleanText));
+      setBody(content);
+      setHasMedia(Boolean(tw.article?.media_entities?.length));
       setLikes(tw.likes);
       setRetweets(tw.retweets);
       setReplies(tw.replies);
       setPublishedAt(tw.created_at || new Date().toISOString());
-      setFeedback({ tone: 'ok', text: '已自动抓取 X 推文正文与互动数据，核对主题后即可保存。' });
+      setFeedback({ tone: 'ok', text: paragraphs.length ? `已读取 X 长文的 ${paragraphs.length} 个文字段落，图表请查看原帖。` : '已读取推文，请核对后保存。' });
     } catch {
       setPlatform('x');
       setAuthor(`@${parsed.handle}`);
@@ -191,6 +219,10 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const rawUrl = url.trim();
+    if (links.length > 1 || (parsedX && !body.trim())) {
+      setFeedback({ tone: 'warn', text: '请选择一条链接，读取或粘贴正文后再保存。' });
+      return;
+    }
     const normalizedBody = normalizeParagraphs(body);
     if (normalizedBody.length > MAX_CLIP_CHARS) {
       setFeedback({
@@ -248,8 +280,9 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
         likes || retweets || replies
           ? { likes, retweets, replies }
           : undefined,
-      read_minutes: Math.max(1, Math.round(bodyChars / 320)),
+      read_minutes: readingMinutes(finalBody),
       has_full_article: true,
+      source_media: hasMedia,
       full_char_count: bodyChars,
     };
     onSave(item);
@@ -273,7 +306,7 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
           <button type="button" className="icon-btn" onClick={resetAndClose} aria-label="关闭弹窗">×</button>
         </div>
         <p className="modal-sub">
-          支持粘贴抖音口播稿、淘股吧复盘长文、雪球深度贴、公众号或专栏全文（最多 20,000 字，自动按行分段排版）；也可粘贴 <code>x.com</code> 链接一键抓取。所有剪藏永久保存于当前浏览器本地，不随 7 天清理。
+          支持粘贴口播稿、复盘或专栏全文，最多 60,000 字。可从 X 链接读取文章段落。剪藏仅保存在当前浏览器，不随 7 天清理。
         </p>
 
         <form className="modal-form" onSubmit={handleSubmit}>
@@ -309,18 +342,24 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
                 className="input"
                 placeholder={platformMeta.urlPlaceholder}
                 value={url}
+                disabled={fetching}
                 onChange={(e) => setUrl(e.target.value)}
               />
               <button
                 type="button"
                 className="btn-soft"
                 onClick={handleFetch}
-                disabled={fetching || (!parsedX && platform !== 'x')}
+                disabled={fetching || links.length > 1 || (!parsedX && platform !== 'x')}
                 title={parsedX ? '通过 FxTwitter 自动抓取推文' : '粘贴 x.com / twitter.com 推文链接即可一键抓取'}
               >
                 {fetching ? '抓取中…' : 'X 一键抓取'}
               </button>
             </div>
+            {links.length > 1 && <div className="text-tabs">
+              检测到多篇，请选择本次剪藏的文章
+              {links.map(link => <button type="button" className="text-tab" key={link}
+                onClick={() => setUrl(link)}>@{parseXUrl(link)?.handle} · {link.slice(-6)}</button>)}
+            </div>}
           </label>
 
           {feedback && (
@@ -373,7 +412,7 @@ export function ManualClipModal({ open, topics, onClose, onSave }: Props) {
 
           <div className="modal-actions">
             <button type="button" className="btn-soft" onClick={resetAndClose}>取消</button>
-            <button type="submit" className="btn-ink">永久保存到我的剪藏</button>
+            <button type="submit" disabled={fetching} className="btn-ink">永久保存到我的剪藏</button>
           </div>
         </form>
       </div>

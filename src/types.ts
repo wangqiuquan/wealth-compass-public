@@ -295,6 +295,9 @@ export interface NewsItem {
   has_full_article?: boolean;
   full_expires_at?: string;
   full_char_count?: number;
+  source_char_count?: number;
+  source_media?: boolean;
+  editorial_note?: boolean;
 }
 
 export interface FullArticlePayload {

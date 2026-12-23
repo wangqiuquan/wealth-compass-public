@@ -4,7 +4,7 @@ Strict curation focused on financial literacy (财商), asset allocation, valuat
 behavioral finance, and macro investing:
 - YouTube official Atom RSS (11 verified channels; sponsor/member ad descriptions stripped)
 - Xueqiu (雪球) curated author + strictly filtered hot deep articles (zero plaza gossip)
-- X native posts (7 finance/investing handles, polite delay to avoid 429 + fxtwitter enrichment)
+- X native posts (curated finance/investing handles, polite delay to avoid 429 + fxtwitter enrichment)
 - Master essays (16 full-text verified finance/economics/behavioral RSS/Atom feeds)
 - Hacker News Algolia (strictly finance/economics/investing stories with points > 180)
 - WallstreetCN global information flow (strictly macro/valuation/policy/earnings flashes)
@@ -51,7 +51,9 @@ FULL_ARTICLE_RETENTION_DAYS = 7
 MAX_FULL_ARTICLE_CHARS = 12000
 MIN_BLOG_FULL_CHARS = 600
 MAX_ITEMS = 600
-MAX_FX_ENRICH = 10
+MAX_FX_ENRICH = 18
+MIN_X_ESSAY_CHARS = 800
+MAX_X_ARTICLE_CHARS = 60000
 _GTRANS_URL = "https://translate.googleapis.com/translate_a/single"
 _TRANS_SEP = "\n|||9911|||\n"
 _TRANS_SEP_RE = re.compile(r"\s*\|\|\|\s*9911\s*\|\|\|\s*")
@@ -289,6 +291,9 @@ def canonicalize_url(url: str) -> str:
     u = (url or "").strip()
     if not u:
         return ""
+    tweet = _TWEET_URL_RE.match(u)
+    if tweet:
+        return f"https://x.com/{tweet[1]}/status/{tweet[2]}"
     p = urlparse(u)
     host = p.netloc.lower()
     if host.startswith("www."):
@@ -472,12 +477,17 @@ def parse_fxtwitter_tweet(payload: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(tw, dict):
         return None
     author = tw.get("author") or {}
-    text = str(tw.get("text") or "").strip()
-    if not text and isinstance(tw.get("article"), dict):
-        art = tw["article"]
-        text = f"{art.get('title', '')}\n{art.get('preview_text', '')}".strip()
+    art = tw.get("article") or {}
+    content = art.get("content") or {}
+    blocks = content.get("blocks") or []
+    paragraphs = [strip_html(b["text"]) for b in blocks
+                  if isinstance(b, dict) and isinstance(b.get("text"), str)]
+    text = "\n\n".join(p for p in paragraphs if p)
     return {
-        "text": text,
+        "article_title": str(art.get("title") or "").strip(),
+        "has_media": bool(art.get("media_entities")),
+        "text": text or str(tw.get("text") or "").strip(),
+        "article_body": bool(text),
         "author_name": author.get("name") or author.get("screen_name") or "",
         "handle": author.get("screen_name") or "",
         "url": str(tw.get("url") or ""),
@@ -599,13 +609,14 @@ def fetch_x_via_twitterapi_io(
                     continue
                 raw_text = str(tw.get("text") or "").strip()
                 clean = clean_tweet_text(raw_text)
-                if len(clean) < 45 or matches_noise_blocklist(clean, clean):
+                if matches_noise_blocklist(clean, clean):
                     continue
                 tid = str(tw.get("id") or "")
                 url = f"https://x.com/{handle}/status/{tid}" if tid else f"https://x.com/{handle}"
                 out.append({
-                    "title": clean.splitlines()[0][:100],
-                    "body": clean[:2000],
+                    "title": clean.partition("\n")[0][:100],
+                    "_article_hint": not clean or "/i/article/" in str(tw),
+                    "body": clean,
                     "url": url,
                     "author": h.get("author") or handle,
                     "source_name": f"X · @{handle}",
@@ -649,12 +660,13 @@ def fetch_x_via_official_api(
             )
             for tw in (t_resp.json().get("data") or []):
                 clean = clean_tweet_text(str(tw.get("text") or ""))
-                if len(clean) < 45 or matches_noise_blocklist(clean, clean):
+                if matches_noise_blocklist(clean, clean):
                     continue
                 pm = tw.get("public_metrics") or {}
                 out.append({
-                    "title": clean.splitlines()[0][:100],
-                    "body": clean[:2000],
+                    "title": clean.partition("\n")[0][:100],
+                    "_article_hint": not clean or "/i/article/" in str(tw),
+                    "body": clean,
                     "url": f"https://x.com/{handle}/status/{tw.get('id')}",
                     "author": h.get("author") or handle,
                     "source_name": f"X · @{handle}",
@@ -679,10 +691,9 @@ def fetch_x_via_rsshub(
     client: httpx.Client,
     bases: list[str],
     handles: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, str], int]:
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     out: list[dict[str, Any]] = []
     errs: dict[str, str] = {}
-    candidates_for_fx: list[dict[str, Any]] = []
     for idx, h in enumerate(handles):
         if idx > 0:
             time.sleep(0.6)
@@ -700,20 +711,18 @@ def fetch_x_via_rsshub(
         if fetched_items is None:
             errs[f"x_{handle}"] = last_err
             continue
-        kept = 0
-        for e in fetched_items:
+        for e in fetched_items[:20]:
             raw_title = strip_html(e.get("title") or "")
             if raw_title.startswith("RT ") or raw_title.startswith("Re "):
                 continue
             body_clean = clean_tweet_text(e.get("body") or raw_title)
-            title_clean = clean_tweet_text(raw_title or body_clean.splitlines()[0])
-            if len(body_clean) < 45:
-                continue
+            title_clean = clean_tweet_text(raw_title or body_clean.partition("\n")[0])
             if matches_noise_blocklist(title_clean, body_clean):
                 continue
             rec = {
-                "title": (title_clean or body_clean.splitlines()[0])[:100],
-                "body": body_clean[:2000],
+                "title": (title_clean or body_clean.partition("\n")[0])[:100],
+                "body": body_clean,
+                "_article_hint": "/i/article/" in (raw_title + str(e.get("body"))) or not body_clean,
                 "url": e["url"],
                 "author": h.get("author") or handle,
                 "source_name": f"X · @{handle}",
@@ -726,55 +735,106 @@ def fetch_x_via_rsshub(
                 "engagement": {},
             }
             out.append(rec)
-            candidates_for_fx.append(rec)
-            kept += 1
-            if kept >= 4:
-                break
+    return out, errs
 
-    # Enrich engagement for top 10 X posts across diverse handles
-    candidates_for_fx.sort(
-        key=lambda x: (float(x.get("weight", 0.9)), parse_dt(x.get("published_raw"), fallback=datetime(1970, 1, 1, tzinfo=UTC)).timestamp()),
-        reverse=True,
-    )
-    seen_handles: set[str] = set()
-    ordered_fx: list[dict[str, Any]] = []
-    for rec in candidates_for_fx:
-        sn = rec.get("source_name", "")
-        if sn not in seen_handles:
-            ordered_fx.append(rec)
-            seen_handles.add(sn)
-    for rec in candidates_for_fx:
-        if rec not in ordered_fx:
-            ordered_fx.append(rec)
 
-    fx_ok = 0
-    for rec in ordered_fx[:MAX_FX_ENRICH]:
-        m = _TWEET_URL_RE.match(rec["url"])
-        if not m:
+def curate_x_posts(
+    client: httpx.Client,
+    rows: list[dict[str, Any]],
+    handles: list[dict[str, Any]],
+    picks: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Resolve native X Articles before length checks and quotas, regardless of discovery API."""
+    authors = {h["handle"].lower(): h for h in handles}
+    editorial = {canonicalize_url(p["url"]).lower(): p for p in picks}
+    candidates: dict[str, dict[str, Any]] = {}
+    for row in [*rows, *picks]:
+        match = _TWEET_URL_RE.match(row["url"])
+        if not match or match[1].lower() not in authors:
             continue
-        handle, tid = m.group(1), m.group(2)
-        try:
-            r = client.get(f"https://api.fxtwitter.com/{handle}/status/{tid}", timeout=8.0)
-            if r.status_code != 200:
+        h = authors[match[1].lower()]
+        url = f"https://x.com/{h['handle']}/status/{match[2]}"
+        candidates.setdefault(url, {**row, "url": url, "_handle": h})
+
+    # Prioritize explicit picks and article links. Interleave the rest by author.
+    counts: Counter[str] = Counter()
+    def priority(row: dict[str, Any]) -> tuple[int, int]:
+        handle = row["_handle"]["handle"]
+        counts[handle] += 1
+        rank = (0 if row["url"].lower() in editorial else 1 if row.get("_article_hint")
+                else 2 if len(row.get("body", "")) >= MIN_X_ESSAY_CHARS else 3)
+        return rank, counts[handle]
+
+    out: list[dict[str, Any]] = []
+    quotas: Counter[tuple[str, bool]] = Counter()
+    attempts = fx_ok = 0
+    skip_fx = os.getenv("NEWS_SKIP_FX") == "1"
+    for row in sorted(candidates.values(), key=priority):
+        h = row["_handle"]
+        handle = h["handle"]
+        url = row["url"]
+        pick = editorial.get(url.lower())
+        tid = url.rsplit("/", 1)[-1]
+        parsed = None
+        if not skip_fx and attempts < MAX_FX_ENRICH:
+            attempts += 1
+            try:
+                r = client.get(f"https://api.fxtwitter.com/{handle}/status/{tid}", timeout=8.0)
+                if r.status_code in (403, 429) or r.headers.get("cf-mitigated") == "challenge":
+                    skip_fx = True
+                    print(f"[X] enrichment stopped (HTTP {r.status_code}); keeping feed and editorial metadata")
+                elif r.status_code == 200:
+                    parsed = parse_fxtwitter_tweet(r.json())
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+                pass
+        body = str(row.get("body") or "")
+        engagement = row.get("engagement") or {}
+        published = row.get("published_raw")
+        native = bool(parsed and parsed["article_body"])
+        if parsed:
+            if parsed["handle"] and parsed["handle"].lower() != handle.lower():
                 continue
-            parsed = parse_fxtwitter_tweet(r.json())
-            if not parsed:
-                continue
-            cleaned = clean_tweet_text(parsed["text"])
-            if len(cleaned) >= 45:
-                rec["body"] = cleaned[:2400]
-                rec["title"] = cleaned.splitlines()[0][:100]
-            rec["engagement"] = {
-                "likes": parsed["likes"],
-                "retweets": parsed["retweets"],
-                "replies": parsed["replies"],
-            }
-            if parsed["created_at"]:
-                rec["published_raw"] = parsed["created_at"]
             fx_ok += 1
-        except Exception:  # noqa: BLE001
+            body = parsed["text"] if native else clean_tweet_text(parsed["text"]) or body
+            published = parsed["created_at"] or published
+            engagement = {k: parsed[k] for k in ("likes", "retweets", "replies")}
+        if not native and pick and pick.get("title") and pick.get("summary_zh") and pick.get("published_raw"):
+            # A verified reading link is still useful. Never treat its abstract as the article.
+            out.append({
+                "url": url, "platform": "x", "kind": "essay", "editorial": pick,
+                "title": pick["title"], "body": pick["summary_zh"], "link_only": True,
+                "published_raw": pick["published_raw"], "lang": h["lang"], "weight": h["weight"],
+                "topic_hint": h["topic_hint"], "author": h["author"], "source_name": f"X · @{handle}",
+                "engagement": engagement,
+            })
             continue
-    return out, errs, fx_ok
+        if not published or not body or (not native and (row.get("_article_hint") or pick)):
+            continue
+        title = (parsed["article_title"] if native else "") or body.partition("\n")[0][:100]
+        n = sum(len(p.strip()) for p in body.splitlines())
+        essay = n >= MIN_X_ESSAY_CHARS and count_finance_hits(title, body) >= 2
+        if not essay and (h.get("long_only") or native or pick):
+            continue
+        if not is_high_signal_item(platform="x", title=title, body=body):
+            continue
+        if quotas[handle, essay] >= 4:
+            continue
+        quotas[handle, essay] += 1
+        rec = {
+            "title": title, "body": body[:1600], "_raw_full_html": body,
+            "url": url, "platform": "x", "kind": "essay" if essay else "community",
+            "author": h.get("author") or handle, "source_name": f"X · @{handle}",
+            "lang": detect_lang(body), "weight": h.get("weight", 0.92),
+            "topic_hint": h.get("topic_hint", "wealth"), "published_raw": published,
+            "engagement": engagement,
+        }
+        if essay:
+            rec["source_char_count"] = n
+            rec["source_media"] = bool(parsed and parsed["has_media"])
+            if pick:
+                rec["editorial"] = pick
+        out.append(rec)
+    return out, fx_ok
 
 
 def fetch_community_apis(
@@ -1294,6 +1354,7 @@ def _hydrate_one_article(
     art_path = ARTICLES_DIR / f"{iid}.json"
     lang = str(it.get("lang") or "en")
     is_blog = str(it.get("platform") or "") == "blog"
+    is_x_essay = it.get("platform") == "x" and it.get("kind") == "essay"
 
     # 1. Reuse existing valid cached article JSON with zero network cost
     if art_path.exists():
@@ -1302,7 +1363,10 @@ def _hydrate_one_article(
             paras = old.get("paragraphs") or []
             paras_zh = old.get("paragraphs_zh") or []
             zh_ok = (lang != "en") or (bool(paras_zh) and len(paras_zh) == len(paras))
-            if paras and zh_ok:
+            same_source = not is_x_essay or (
+                it.get("source_char_count") and old.get("source_char_count") == it["source_char_count"]
+            )
+            if paras and zh_ok and same_source:
                 char_cnt = int(old.get("char_count") or sum(len(x) for x in paras))
                 if is_blog and char_cnt < MIN_BLOG_FULL_CHARS:
                     it["has_full_article"] = False
@@ -1322,9 +1386,20 @@ def _hydrate_one_article(
             pass
 
     # 2. Extract paragraphs from RSS full HTML first, then web fallback if short essay
-    paras, truncated = extract_paragraphs_from_html(raw_html)
+    if is_x_essay:
+        # Native article blocks are already plain text. Keep short section headings.
+        text = raw_html[:MAX_X_ARTICLE_CHARS]
+        paras = [p.strip() for p in text.splitlines() if p.strip()]
+        truncated = len(raw_html) > MAX_X_ARTICLE_CHARS
+        if not paras or not it.get("source_char_count"):
+            it["has_full_article"] = False
+            it.pop("full_expires_at", None)
+            it.pop("full_char_count", None)
+            return iid, False, False, False
+    else:
+        paras, truncated = extract_paragraphs_from_html(raw_html)
     rss_len = sum(len(x) for x in paras)
-    if it.get("kind") == "essay" and rss_len < 1200 and it.get("url"):
+    if not is_x_essay and it.get("kind") == "essay" and rss_len < 1200 and it.get("url"):
         web_paras, web_trunc = fetch_article_paragraphs_from_web(client, str(it["url"]))
         web_len = sum(len(x) for x in web_paras)
         if web_len > max(rss_len * 1.25, 450):
@@ -1369,6 +1444,8 @@ def _hydrate_one_article(
         "char_count": char_count,
         "is_truncated": truncated,
     }
+    if is_x_essay:
+        payload["source_char_count"] = it["source_char_count"]
     if paras_zh:
         payload["paragraphs_zh"] = paras_zh
 
@@ -1605,12 +1682,14 @@ def normalize_and_merge(
             continue
         fid = item_id_of(url, title)
         tkey = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", title.lower())[:60]
-        if fid in by_id:
+        old = by_id.get(fid)
+        x_essay = rec.get("platform") == "x" and rec.get("kind") == "essay"
+        if old and (not x_essay or (rec.get("link_only") and old.get("source_char_count"))):
             new_eng = rec.get("engagement") or {}
             if any(new_eng.values()):
                 by_id[fid]["engagement"] = new_eng
             continue
-        if tkey and tkey in seen_titles:
+        if not old and tkey and tkey in seen_titles:
             continue
         body = strip_html(str(rec.get("body") or title))[:1600]
         plat = str(rec.get("platform") or "web")
@@ -1633,7 +1712,7 @@ def normalize_and_merge(
         fin_hits = count_finance_hits(title, body)
         q_score = score_item(
             float(rec.get("weight", 0.85)),
-            len(body),
+            max(len(body), MIN_X_ESSAY_CHARS) if x_essay else len(body),
             pub_dt,
             now,
             kind,
@@ -1666,16 +1745,32 @@ def normalize_and_merge(
             "takeaways": extract_takeaways(title, body, lang),
         }
         # Reuse verified Chinese translation cache if item survived unchanged
-        cached = tr_cache.get(fid)
+        if x_essay and not rec.get("link_only"):
+            item["source_char_count"] = rec["source_char_count"]
+            item["source_media"] = rec["source_media"]
+            item["read_minutes"] = estimate_read_minutes(rec["_raw_full_html"], lang)
+        cached = tr_cache.get(fid) if not old or old.get("title") == item["title"] else None
         if cached:
             item["title_zh"] = cached["title_zh"]
             item["summary_zh"] = cached["summary_zh"]
             item["body_excerpt_zh"] = cached["body_excerpt_zh"]
             if cached.get("takeaways_zh"):
                 item["takeaways_zh"] = cached["takeaways_zh"]
+        pick = rec.get("editorial")
+        if pick and pick.get("summary_zh"):
+            item["editorial_note"] = True
+            item["summary_zh"] = pick["summary_zh"]
+            item["read_minutes"] = pick.get("read_minutes", item["read_minutes"])
+            item["topic"] = rec["topic_hint"]
+            if rec.get("link_only"):
+                item["takeaways"] = []
+            if lang == "en":
+                item["title_zh"] = pick.get("title_zh") or item["title"]
+                item["body_excerpt_zh"] = pick["summary_zh"]
         by_id[fid] = item
         seen_titles.add(tkey)
-        new_cnt += 1
+        if not old:
+            new_cnt += 1
 
     kept = [
         it for it in by_id.values()
@@ -1706,7 +1801,7 @@ def pick_top6(items: list[dict[str, Any]]) -> list[str]:
         for it in pool:
             if it["id"] in chosen:
                 continue
-            src = str(it.get("source_name") or "")
+            src = str(it.get("source_name") or it["id"])
             if src in used_sources:
                 continue
             if pred(it):
@@ -1715,18 +1810,22 @@ def pick_top6(items: list[dict[str, Any]]) -> list[str]:
                 return True
         return False
 
-    _pick_first(lambda x: x.get("kind") == "essay")
-    _pick_first(lambda x: x.get("kind") == "essay")
+    if not _pick_first(lambda x: x.get("platform") == "x" and x.get("kind") == "essay"
+                       and x.get("has_full_article") and x.get("quality_score", 0) >= 85):
+        _pick_first(lambda x: x.get("kind") == "essay")
+    if not _pick_first(lambda x: x.get("kind") == "essay"):
+        _pick_first(lambda x: x.get("kind") == "community" and x.get("quality_score", 0) >= 76)
     _pick_first(lambda x: x.get("kind") == "video")
     _pick_first(lambda x: x.get("kind") == "video")
     if not _pick_first(lambda x: x.get("platform") in {"xueqiu", "x"} and int(x.get("quality_score") or 0) >= 76):
         _pick_first(lambda x: x.get("kind") == "essay")
-    _pick_first(lambda x: x.get("topic") == "macro" or x.get("kind") == "flash")
+    if not _pick_first(lambda x: x.get("kind") == "flash"):
+        _pick_first(lambda x: x.get("topic") == "macro")
 
     for it in pool:
         if len(chosen) >= 6:
             break
-        src = str(it.get("source_name") or "")
+        src = str(it.get("source_name") or it["id"])
         if it["id"] not in chosen and src not in used_sources:
             chosen.append(it["id"])
             used_sources.add(src)
@@ -1846,7 +1945,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001
                 health[xq["id"]] = {"name": xq["name"], "status": "error", "count": 0, "error": type(exc).__name__}
 
-        # 3. X native posts (7 finance/investing handles)
+        # 3. X native posts (curated finance/investing handles)
         twitterapi_key = os.getenv("TWITTERAPI_IO_KEY", "").strip()
         x_bearer = os.getenv("X_BEARER_TOKEN", "").strip()
         custom_rsshub = os.getenv("RSSHUB_BASE_URL", "").strip()
@@ -1855,15 +1954,15 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
         if twitterapi_key:
             x_engine = "twitterapi_io"
             x_rows, x_errs = fetch_x_via_twitterapi_io(client, twitterapi_key, x_handles)
-            fx_ok = 0
         elif x_bearer:
             x_engine = "x_official_api"
             x_rows, x_errs = fetch_x_via_official_api(client, x_bearer, x_handles)
-            fx_ok = 0
         else:
             x_engine = "rsshub_custom" if custom_rsshub else "rsshub_community"
             bases = [custom_rsshub] if custom_rsshub else list(cfg.get("default_rsshub_instances") or [])
-            x_rows, x_errs, fx_ok = fetch_x_via_rsshub(client, bases, x_handles)
+            x_rows, x_errs = fetch_x_via_rsshub(client, bases, x_handles)
+
+        x_rows, fx_ok = curate_x_posts(client, x_rows, x_handles, cfg.get("x_article_picks") or [])
 
         raw.extend(x_rows)
         health["x_native"] = {
@@ -1872,6 +1971,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             "count": len(x_rows),
             "failed_handles": len(x_errs),
             "fx_enriched": fx_ok,
+            "long_reads": sum(r["kind"] == "essay" for r in x_rows),
         }
 
         # 4. Verified full-text finance/economics/behavioral RSS/Atom blogs
@@ -1938,11 +2038,11 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
         for rec in raw:
             u = canonicalize_url(rec.get("url") or "")
             t = _SPACE_RE.sub(" ", strip_html(str(rec.get("title") or ""))).strip()
-            if u and t:
+            if u and t and not rec.get("link_only"):
                 raw_full_by_id[item_id_of(u, t)] = str(rec.get("_raw_full_html") or rec.get("body") or "")
 
         existing_ids = {str(x.get("id") or "") for x in existing}
-        items, new_cnt = normalize_and_merge(
+        items, _ = normalize_and_merge(
             raw,
             existing,
             now=now,
@@ -1970,13 +2070,13 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             "latest_date": max((it["published_date"] for it in items), default=now_bj.strftime("%Y-%m-%d")),
             "x_engine": x_engine,
             "llm_enriched": llm_enriched,
-            "new_this_run": new_cnt,
+            "new_this_run": sum(it["id"] not in existing_ids for it in items),
             "translated_this_run": translated_cnt,
             "full_article_days": FULL_ARTICLE_RETENTION_DAYS,
             "full_article_active": full_stats["active"],
             "dropped_short_blogs": full_stats["dropped_short"],
             "trafilatura_enabled": trafilatura is not None,
-            "version": "wealth-compass-news-v5",
+            "version": "wealth-compass-news-v6",
         },
         "topics": cfg["topics"],
         "stats": {

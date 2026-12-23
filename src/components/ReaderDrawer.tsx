@@ -200,7 +200,8 @@ export function ReaderDrawer({
   const topic = topics.find((t) => t.id === item.topic);
   const tks = item.takeaways_zh && item.takeaways_zh.length > 0 ? item.takeaways_zh : item.takeaways;
   const body = item.body_excerpt_zh || item.summary_zh || item.body_excerpt || item.summary;
-  const hasEn = Boolean(item.lang === 'en' && (item.title_zh || item.summary_zh));
+  const hasEn = Boolean(item.lang === 'en' && (item.title_zh || item.summary_zh) &&
+    (!item.editorial_note || item.source_char_count));
   const hasExternalUrl = /^https?:\/\//i.test(item.url || '');
   const hasFullEnBilingual = Boolean(
     !isLibrary &&
@@ -358,6 +359,7 @@ export function ReaderDrawer({
             个人本地剪藏 · 永久保存于当前浏览器，不随 7 天清理（{fullArticle.char_count.toLocaleString('en-US')} 字）
           </div>
         )}
+        {fullArticle && item.source_media && <div className="reader-ttl-bar">已提取文字段落，图表请对照原文查看。</div>}
         {fullArticle && !isLibrary && !isClip && (
           <div className="reader-ttl-bar mono">
             站内全文精读 · 缓存有效至 <strong>{fullArticle.expires_date}</strong>（发布满 7 天自动清理以节省空间，届时可点击上方跳转源站）
@@ -366,7 +368,7 @@ export function ReaderDrawer({
         {!loadingFull && fullExpiredOrMissing && !isLibrary && !isClip && item.kind !== 'video' && (
           <div className="reader-expired-box">
             <div>
-              <strong>站内全文已过 7 天保存期（或暂未收录全文）</strong>
+              <strong>{item.platform === 'x' && item.kind === 'essay' ? 'X 长文 · 原文导读' : '站内全文已过 7 天保存期（或暂未收录全文）'}</strong>
               <p>为控制站点体积与内存，明镜仅在站内保留最近 7 天的全文及逐段译文；下方仍保留核心要点与摘录，如需阅读完整原文请跳转源站。</p>
             </div>
             {hasExternalUrl && (
@@ -491,7 +493,7 @@ export function ReaderDrawer({
         ) : (
           <>
             <div className="drawer-section">
-              <strong>内容摘录{item.body_excerpt_zh || item.summary_zh ? '（中文译文）' : ''}</strong>
+              <strong>{item.editorial_note ? '明镜导读' : item.lang === 'en' && (item.body_excerpt_zh || item.summary_zh) ? '内容摘录（中文译文）' : '内容摘录'}</strong>
               <p>{body}</p>
             </div>
             {showOrig && hasEn && (

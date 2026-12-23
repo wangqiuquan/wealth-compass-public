@@ -26,7 +26,26 @@
   "default_rsshub_instances": [
     "https://rsshub.ktachibana.party"
   ],
+  "x_article_picks": [
+    {
+      "url": "https://x.com/antibearthesis/status/2130369758831034744",
+      "title": "How to master the game of money",
+      "published_raw": "2026-12-08T18:31:45Z",
+      "read_minutes": 30,
+      "title_zh": "如何掌握金钱游戏",
+      "summary_zh": "如果明天失去收入，你能有多久不必仓促做决定？Noah 从这个问题谈起，把现金储备、分散投资和买入价格放到同一份年度财务检查表里。文中还用一家假想公司的例子解释，为什么看对了行业趋势，仍可能亏钱。"
+    },
+    {
+      "url": "https://x.com/ruierauoe/status/2134636453577806300",
+      "title": "标普和纳指，境内和境外买收益差距到底有多大？",
+      "published_raw": "2026-12-20T13:06:04Z",
+      "read_minutes": 7,
+      "summary_zh": "同样跟踪标普 500 和纳斯达克 100，为什么不同渠道看到的收益差这么多？Ruier 用 2014 至 2025 年的样本，把场内价格、基金净值和人民币计价的境外收益分开比较。读表时尤其要留意折溢价、汇率、分红和跟踪误差。"
+    }
+  ],
   "x_handles": [
+    { "handle": "antibearthesis", "author": "Noah", "topic_hint": "wealth", "weight": 0.96, "lang": "en", "long_only": true },
+    { "handle": "ruierauoe", "author": "Ruier", "topic_hint": "index_dca", "weight": 0.96, "lang": "zh", "long_only": true },
     { "handle": "morganhousel", "author": "Morgan Housel", "topic_hint": "beginner", "weight": 0.97, "lang": "en" },
     { "handle": "AswathDamodaran", "author": "Aswath Damodaran", "topic_hint": "companies", "weight": 0.96, "lang": "en" },
     { "handle": "naval", "author": "Naval Ravikant", "topic_hint": "wealth", "weight": 0.95, "lang": "en" },

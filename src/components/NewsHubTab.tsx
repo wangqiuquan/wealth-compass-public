@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   MasterLibraryArticle,
   MasterLibraryCategory,
@@ -58,8 +58,8 @@ const MASTER_CAT_DISPLAY: Record<MasterLibraryCategory, string> = {
 function isDeepEssay(it: NewsItem): boolean {
   return (
     it.kind === 'essay' &&
-    Boolean(it.has_full_article) &&
-    ((it.full_char_count ?? 0) >= 800 || (it.read_minutes ?? 0) >= 3)
+    (it.platform === 'x' || Boolean(it.has_full_article)) &&
+    ((it.source_char_count ?? it.full_char_count ?? 0) >= 800 || (it.read_minutes ?? 0) >= 3)
   );
 }
 
@@ -93,11 +93,14 @@ export function NewsHubTab({
   const [topic, setTopic] = useState<string>('all');
   const [kind, setKind] = useState<NewsKind | 'all'>('all');
   const [status, setStatus] = useState<'all' | 'unread' | 'fav' | 'noted'>('all');
-  const [sortBy, setSortBy] = useState<'score' | 'latest'>('score');
+  const [sortBy, setSortBy] = useState<'curated' | 'score' | 'latest'>('curated');
   const [bilingual, setBilingual] = useState(false);
   const [onlyDeepEssays, setOnlyDeepEssays] = useState(false);
   const [query, setQuery] = useState('');
   const [clipOpen, setClipOpen] = useState(false);
+  const [clipSource, setClipSource] = useState<NewsItem>();
+  const [limit, setLimit] = useState(48);
+  useEffect(() => setLimit(48), [platform, topic, kind, status, onlyDeepEssays, sortBy, query]);
 
   // Masters Library state
   const [libCat, setLibCat] = useState<MasterLibraryCategory | 'all'>('all');
@@ -120,6 +123,8 @@ export function NewsHubTab({
     return map;
   }, [allItems]);
 
+  const xLongCount = allItems.filter(it => it.platform === 'x' && isDeepEssay(it)).length;
+  const xLongActive = platform === 'x' && kind === 'essay' && onlyDeepEssays;
   const deepEssayCount = useMemo(
     () => allItems.filter(isDeepEssay).length,
     [allItems],
@@ -138,7 +143,8 @@ export function NewsHubTab({
   const maxTrend = Math.max(1, ...trend14d.map((d) => d.count));
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const term = query.trim().toLowerCase();
+    const q = term.match(/(?:x|twitter)\.com\/\w+\/status\/(\d+)/)?.[1] || term;
     const list = allItems.filter((it) => {
       if (platform === 'clips') {
         if (!it.id.startsWith('clip-')) return false;
@@ -153,16 +159,34 @@ export function NewsHubTab({
       if (status === 'noted' && !(state.notesById[it.id] || '').trim()) return false;
       if (q) {
         const hay = `${it.title} ${it.title_zh || ''} ${it.summary} ${it.summary_zh || ''} ${it.author} ${it.source_name} ${it.tags.join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q) && !it.url.toLowerCase().includes(q)) return false;
       }
       return true;
     });
-    return [...list].sort((a, b) =>
-      sortBy === 'latest'
-        ? b.published_at.localeCompare(a.published_at)
-        : b.quality_score - a.quality_score || b.published_at.localeCompare(a.published_at),
-    );
-  }, [allItems, platform, topic, kind, onlyDeepEssays, status, sortBy, query, readSet, favSet, state.notesById]);
+    list.sort((a, b) => {
+      const recent = b.published_at.localeCompare(a.published_at);
+      if (sortBy === 'latest') return recent;
+      if (sortBy === 'curated') {
+        const readable = (it: NewsItem) => Number(it.lang === 'zh' || Boolean(it.summary_zh));
+        const byLanguage = readable(b) - readable(a);
+        if (byLanguage) return byLanguage;
+      }
+      return b.quality_score - a.quality_score || recent;
+    });
+    if (sortBy !== 'curated' || platform !== 'all' || q) return list;
+    // Feature up to two recent long reads from different X authors without changing scores.
+    const cutoff = Date.parse(newsSnap.meta.latest_date) - 30 * 86400000;
+    const featured = new Map<string, NewsItem>();
+    for (const it of list) {
+      if (it.platform !== 'x' || !isDeepEssay(it) || it.id.startsWith('clip-') ||
+          Date.parse(it.published_date) < cutoff || featured.has(it.source_name)) continue;
+      featured.set(it.source_name, it);
+      if (featured.size === 2) break;
+    }
+    const rest = list.filter(it => featured.get(it.source_name) !== it);
+    Array.from(featured.values()).forEach((it, index) => rest.splice(1 + index * 4, 0, it));
+    return rest;
+  }, [allItems, platform, topic, kind, onlyDeepEssays, status, sortBy, query, readSet, favSet, state.notesById, newsSnap.meta.latest_date]);
 
   const libCatCounts = useMemo(() => {
     const map: Record<string, number> = { all: MASTERS_LIBRARY.length };
@@ -219,11 +243,11 @@ export function NewsHubTab({
             <span className="eyebrow">INTELLIGENCE DESK</span>
             <h1 className="page-title">全网精选</h1>
             <p className="page-deck">
-              每日深度精选滚动更新全球估值、配置与周期长文，严格去水；常驻大师文库收录 12 篇跨时代原创精读，永久保存不随 7 天清理。
+              关注资产配置、估值与市场周期。站内全文保留 7 天，标有「原文导读」的长文可跳转原站，也可剪藏到本机。
             </p>
           </div>
           <div className="page-header-actions">
-            <button type="button" className="btn-ink" onClick={() => setClipOpen(true)}>
+            <button type="button" className="btn-ink" onClick={() => { setClipSource(undefined); setClipOpen(true); }}>
               剪藏全网好文
             </button>
             <button type="button" className="btn-soft" onClick={onExport}>
@@ -295,6 +319,18 @@ export function NewsHubTab({
             <div className="filter-row">
               <span className="filter-label">信源</span>
               <div className="text-tabs">
+                {xLongCount > 0 && (
+                  <button type="button" className={`text-tab ${xLongActive ? 'active' : ''}`}
+                    aria-pressed={xLongActive}
+                    onClick={() => {
+                      setPlatform(xLongActive ? 'all' : 'x');
+                      setKind(xLongActive ? 'all' : 'essay');
+                      setOnlyDeepEssays(!xLongActive);
+                      setTopic('all'); setStatus('all'); setQuery('');
+                    }}>
+                    X 长文 <span className="mono muted-sm">{xLongCount}</span>
+                  </button>
+                )}
                 {PLATFORM_ORDER.map((p) => {
                   const count =
                     p === 'all'
@@ -308,8 +344,11 @@ export function NewsHubTab({
                     <button
                       key={p}
                       type="button"
-                      className={`text-tab ${platform === p ? 'active' : ''}`}
-                      onClick={() => setPlatform(p)}
+                      className={`text-tab ${!xLongActive && platform === p ? 'active' : ''}`}
+                      onClick={() => {
+                        if (xLongActive) { setKind('all'); setOnlyDeepEssays(false); }
+                        setPlatform(p);
+                      }}
                     >
                       {label} <span className="mono muted-sm">{count}</span>
                     </button>
@@ -341,11 +380,14 @@ export function NewsHubTab({
               <input
                 type="search"
                 className="input"
-                placeholder="搜索标题、作者、关键词…"
+                placeholder="搜索标题、作者、X 链接…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-              <select className="input" value={kind} onChange={(e) => setKind(e.target.value as NewsKind | 'all')} aria-label="内容形式">
+              <select className="input" value={kind} onChange={(e) => {
+                if (e.target.value !== 'essay') setOnlyDeepEssays(false);
+                setKind(e.target.value as NewsKind | 'all');
+              }} aria-label="内容形式">
                 <option value="all">全部形式</option>
                 <option value="video">YouTube 视频</option>
                 <option value="community">雪球 / X 社区</option>
@@ -358,7 +400,8 @@ export function NewsHubTab({
                 <option value="fav">已收藏</option>
                 <option value="noted">有笔记</option>
               </select>
-              <select className="input" value={sortBy} onChange={(e) => setSortBy(e.target.value as 'score' | 'latest')} aria-label="排序">
+              <select className="input" value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)} aria-label="排序">
+                <option value="curated">综合精选</option>
                 <option value="score">质量优先</option>
                 <option value="latest">最新发布</option>
               </select>
@@ -379,7 +422,10 @@ export function NewsHubTab({
                 type="button"
                 className={`btn-soft news-essay-toggle ${onlyDeepEssays ? 'is-ok' : ''}`}
                 aria-pressed={onlyDeepEssays}
-                onClick={() => setOnlyDeepEssays((v) => !v)}
+                onClick={() => {
+                  if (!onlyDeepEssays || xLongActive) setKind('all');
+                  setOnlyDeepEssays(v => !v);
+                }}
               >
                 {onlyDeepEssays ? '✓ 只看深度长文' : '只看深度长文'}
                 <span className="mono muted-sm"> {deepEssayCount}</span>
@@ -391,11 +437,12 @@ export function NewsHubTab({
             <div className="empty-box">没有匹配的内容，试试清空关键词或切换筛选条件。</div>
           ) : (
             <div className="news-editorial-grid">
-              {filtered.slice(0, 96).map((it) => {
+              {filtered.slice(0, limit).map((it) => {
                 const tp = topicMap.get(it.topic);
                 const isRead = readSet.has(it.id);
                 const isFav = favSet.has(it.id);
                 const isClip = it.id.startsWith('clip-');
+                const isXEssay = !isClip && it.platform === 'x' && it.kind === 'essay';
                 const eng = it.engagement;
                 const sourceBadge = isClip
                   ? `个人剪藏 · ${platformLabel(it.platform)}`
@@ -429,6 +476,8 @@ export function NewsHubTab({
                           <span className="mono">{it.read_minutes}m</span>
                         </>
                       ) : null}
+                      {isXEssay && (!it.has_full_article || (it.full_expires_at && it.full_expires_at < todayDateKey())) &&
+                        <span className="full-tag">原文导读</span>}
                       {it.has_full_article && (isClip || !it.full_expires_at || it.full_expires_at >= todayDateKey()) && (
                         <>
                           <span className="sep">/</span>
@@ -450,6 +499,8 @@ export function NewsHubTab({
                         {eng?.likes ? <span className="mono"> · {fmtCompact(eng.likes)} 赞</span> : null}
                       </span>
                       <div className="card-mini-actions">
+                        {isXEssay && <button type="button" className="text-action-btn"
+                          onClick={(e) => { e.stopPropagation(); setClipSource(it); setClipOpen(true); }}>剪藏</button>}
                         <button
                           type="button"
                           className={`text-action-btn ${isRead ? 'is-active' : ''}`}
@@ -470,6 +521,11 @@ export function NewsHubTab({
                 );
               })}
             </div>
+          )}
+          {filtered.length > limit && (
+            <button className="btn-soft" type="button" onClick={() => setLimit(n => n + 48)}>
+              加载更多 · 还剩 {filtered.length - limit} 条
+            </button>
           )}
         </>
       ) : (
@@ -601,12 +657,13 @@ export function NewsHubTab({
         </>
       )}
 
-      <ManualClipModal
+      {clipOpen && <ManualClipModal
+        source={clipSource}
         open={clipOpen}
         topics={newsSnap.topics}
         onClose={() => setClipOpen(false)}
         onSave={onSaveClip}
-      />
+      />}
     </div>
   );
 }

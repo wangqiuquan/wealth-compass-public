@@ -90,3 +90,10 @@
 - 流通股东取 RPT_F10_EH_FREEHOLDERS。同一报告期按 HOLDER_RANK 排序。户数实测使用 RPT_HOLDERNUM_DET（带 AIL 后缀的表无配置）。主营 RPT_F10_FN_MAINOP 用类型 2 / 3 区分产品和地区。MBI_RATIO 与 GROSS_RPOFIT_RATIO 是小数比例，FREE_HOLDNUM_RATIO 和 HOLDER_NUM_RATIO 已为百分数。简介和概念来自 RPT_F10_ORG_BASICINFO。
 - `src/components/MarketDepth.tsx` 按标的独立加载盘口、资金、筹码与主营，ETF 跳过公司模块。`src/components/ChartEvents.tsx` 使用 NOTICE_DATE、EX_DIVIDEND_DATE 在日周月 K 线底部对齐披露和除权事件，随时间轴平移、缩放并合并相邻标记，详情保留实际日期。不要用 REPORT_DATE 替代披露日。
 - 资金流请求全部无数据时可用同一标签页内该标的 24 小时以内最后一次成功快照，必须标注缓存时间。不得把缓存当作当前报价计算占比。
+
+## 8. 全网精选与 X 长文（news-v6）
+
+- `scripts/sources.json` 中 `x_handles` 配置跟踪作者，`long_only` 仅收录长文。已核实但可能滚出时间线的文章可列在 `x_article_picks`，附原始状态链接、真实标题、UTC 发布时间、阅读时间和独立中文导读。链接去掉分享参数，以配置中的作者名统一大小写。
+- `scripts/update_news.py` 的 `curate_x_posts` 统一处理三种时间线来源，先解析文章再限额。优先读取 `tweet.article.content.blocks`，正文至少 800 字符且至少命中两个财经关键词才自动归为长文。不能用导语、预览或分享链接冒充全文。遇 403、429、验证挑战停止补取，设置 `NEWS_SKIP_FX=1` 可主动跳过。保留 7 天全文规则，超期或仅有人工导读时只提供原文入口。
+- `NewsHubTab.tsx` 的综合精选优先中文可读内容，前六条最多穿插两位不同作者的近期 X 长文。X 长文筛选包含导读，按链接 ID 检索，全列表逐页加载。`ManualClipModal.tsx` 的上限改为 60,000 字符，支持从多个链接选择一篇和读取文字块，个人剪藏仍仅保存在本地。图表请对照原站。
+- 运行 `python -m pytest tests/test_news.py -q`，覆盖原生文章块、链接去重、旧导语升级、过期清理、验证挑战与导读降级。
