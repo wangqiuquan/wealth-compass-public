@@ -1,4 +1,4 @@
-import { mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
+import { acceptsQuote, analysisStamp, mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
 import MarketDepth from './MarketDepth';
 import { ChartEvents } from './ChartEvents';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -546,7 +546,7 @@ export function ChartTerminalTab({
   useFeed(liveKey, 5, autoRefresh, async current => {
     try {
       const q = await fetchLiveQuote(target.secid,target.isEtf);
-      if (current()) { setQuote(q); setQuoteFailed(false); }
+      if (current()) { setQuote(prev=>acceptsQuote(prev,q)?q:prev); setQuoteFailed(false); }
     } catch { if (current()) setQuoteFailed(true); return false; }
   });
   useFeed(String(refreshTick),30,autoRefresh,async () => setFlowTick(x=>x+1));
@@ -554,7 +554,6 @@ export function ChartTerminalTab({
 
   // Low-frequency analysis inputs are independent of the quote timer.
   useEffect(() => {
-    let alive = true;
     setLoadingAnalysis(true);
     setDailyBars([]);
     setWeeklyBars([]);
@@ -562,14 +561,15 @@ export function ChartTerminalTab({
     setCashflow([]);
     setDividends([]);
     setValHistory([]);
-
+  }, [target.secid]);
+  useFeed(liveKey+'/basis/'+(quote?.tradeDate || ''), 600, autoRefresh, async current => {
     const hasCuratedVal =
       !target.isEtf &&
       globalSnap?.stocks.some(
         (s) => s.code === target.code && s.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 20,
       );
 
-    Promise.all([
+    await Promise.all([
       fetchKline(target.secid, 101, 1, 420).catch(()=>[]),
       fetchKline(target.secid, 102, 1, 265).catch(()=>[]),
       target.isEtf ? Promise.resolve([]) : fetchStockFinancials(target.code, target.exch).catch(() => []),
@@ -578,7 +578,7 @@ export function ChartTerminalTab({
       !target.isEtf ? fetchStockDividends(target.code, target.exch) : Promise.resolve([]),
     ])
       .then(([dBars, wBars, extra, vHist, cfRows, divRows]) => {
-        if (!alive) return;
+        if (!current()) return;
         setDailyBars(dBars);
         setWeeklyBars(wBars);
         if (!target.isEtf) {
@@ -590,14 +590,11 @@ export function ChartTerminalTab({
         setLoadingAnalysis(false);
       })
       .catch((e: unknown) => {
-        if (!alive) return;
+        if (!current()) return;
         console.warn('分析数据暂不可用',e);
         setLoadingAnalysis(false);
       });
-    return () => {
-      alive = false;
-    };
-  }, [target.secid, target.code, target.exch, target.isEtf, refreshTick]);
+  }, false);
 
   // Reset fullHistory mode whenever switching symbol or dropping into intraday/minute timeframe
   useEffect(() => {
@@ -662,7 +659,7 @@ export function ChartTerminalTab({
         const next = await fetchIntradayTrends(target.secid);
         if (!current()) return;
         if (!next.points.length) throw new Error('未返回分时数据');
-        setIntraday(next);
+        setIntraday(old => old && old.points[old.points.length-1]?.time > next.points[next.points.length-1].time ? old : next);
       } else {
         const spec = TIMEFRAMES.find(t=>t.key===timeframe)!;
         const full = fullHistory && Number(timeframe)>=101;
@@ -1595,11 +1592,12 @@ export function ChartTerminalTab({
           </div>
           {!target.isEtf && curatedMatch && (
             <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>
-              查看全部 50 家精选档案 →
+              查看公司档案 →
             </button>
           )}
         </div>
 
+        <p className="muted-sm">{analysisStamp(quote,financials[0]?.report_date,dailyBars[dailyBars.length-1]?.label)}</p>
         {loadingAnalysis && !quote ? (
           <div className="empty-box">正在加载基本面与历史位置数据…</div>
         ) : target.isEtf && etfMetrics && quote ? (

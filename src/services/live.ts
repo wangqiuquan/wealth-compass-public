@@ -97,6 +97,23 @@ export function preciseDaily(bars: KlineBar[], q: LiveQuote | null, tf: string, 
   const last = bars[bars.length-1];
   if (!last || !q || tf !== '101' || fqt === 2) return bars;
   const day = quoteDay(q,tf,fqt)[0];
-  if (!day || String(last.time) !== day.time || day.volume < last.volume) return bars;
+  if (!day || String(last.time) > String(day.time)) return bars;
+  if (String(last.time) < String(day.time)) return [...bars,day];
+  if (day.volume < last.volume) return bars;
   return [...bars.slice(0,-1), day];
+}
+
+export function acceptsQuote(prev: LiveQuote | null, next: LiveQuote) {
+  if (!prev || prev.secid !== next.secid) return true;
+  if (prev.tradeStamp && (!next.tradeStamp || prev.tradeStamp > next.tradeStamp)) return false;
+  return !(prev.tradeDate && prev.tradeDate === next.tradeDate && prev.volume > next.volume);
+}
+
+export function analysisStamp(q: LiveQuote | null, report?: string, last?: string) {
+  const d = q?.tradeStamp;
+  return [
+    '行情 ' + (d ? d.slice(4,6)+'-'+d.slice(6,8)+' '+d.slice(8,10)+':'+d.slice(10,12) : '时间待核'),
+    '日线 ' + (last || '暂缺'),
+    ...(q?.isEtf ? [] : ['财报期末 ' + (report || '暂缺')])
+  ].join(' · ');
 }

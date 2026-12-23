@@ -1,4 +1,4 @@
-import { mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
+import { acceptsQuote, analysisStamp, mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
 import { useDrawings } from './useDrawings'
 import { heikinAshi, registerProOverlays } from '../services/proOverlays'
 import { ProIndicators, readSettings, settingsKey, type Settings } from './ProIndicators'
@@ -637,7 +637,7 @@ function ProChartPane({
     try {
       const q = await fetchLiveQuote(pane.target.secid,pane.target.isEtf);
       if (!current()) return;
-      setQuote(q);
+      setQuote(prev=>acceptsQuote(prev,q)?q:prev);
       setQuoteFailed(false);
       onQuoteUpdate(pane.id,q);
     } catch { if (current()) setQuoteFailed(true); return false; }
@@ -995,7 +995,7 @@ export default function ProChartTab({
     dividends: StockDividendRow[];
     valHistory: ValuationPoint[];
   }
-  const masterCacheRef = useRef<Map<string, MasterBundle>>(new Map());
+
   const [activeBundle, setActiveBundle] = useState<MasterBundle | null>(null);
   const [loadingMaster, setLoadingMaster] = useState(false);
 
@@ -1359,34 +1359,27 @@ export default function ProChartTab({
     updateActivePane({ fullHistory: !activePane.fullHistory });
   };
 
-  // Lazy-fetch fundamental bundle only when "大师会诊" tab is opened
-  useEffect(() => {
-    if (!sideOpen || sideTab !== 'masters') return;
+  const showAnalysis = sideOpen && sideTab === 'masters' && !replayOpen;
+  useEffect(()=>{ setActiveBundle(null); setLoadingMaster(true); },[activePane.target.secid,showAnalysis]);
+  useFeed([activePane.target.secid,refreshTick,showAnalysis,activeQuote?.tradeDate].join('/'),
+    600, autoRefresh && showAnalysis, async current => {
+    if (!showAnalysis) return;
     const t = activePane.target;
-    const cached = masterCacheRef.current.get(t.secid);
-    if (cached) {
-      setActiveBundle(cached);
-      setLoadingMaster(false);
-      return;
-    }
-    let alive = true;
-    setLoadingMaster(true);
-    setActiveBundle(null);
     const hasCuratedVal =
       !t.isEtf &&
       globalSnap?.stocks.some(
         (s) => s.code === t.code && s.val_series.filter((p) => p.pe !== null && p.pe > 0 && p.pe < 200).length >= 20,
       );
 
-    Promise.all([
-      fetchKline(t.secid, 101, 1, 260).catch(() => []),
-      fetchKline(t.secid, 102, 1, 260).catch(() => []),
+    await Promise.all([
+      fetchKline(t.secid, 101, 1, 420).catch(() => []),
+      fetchKline(t.secid, 102, 1, 265).catch(() => []),
       t.isEtf ? Promise.resolve([]) : fetchStockFinancials(t.code, t.exch).catch(() => []),
       t.isEtf ? Promise.resolve([]) : fetchStockCashflow(t.code, t.exch),
       t.isEtf ? Promise.resolve([]) : fetchStockDividends(t.code, t.exch),
       !t.isEtf && !hasCuratedVal ? fetchZzshareValuationHistory(t.code, t.exch) : Promise.resolve([]),
     ]).then(([dBars, wBars, fin, cf, dv, vh]) => {
-      if (!alive) return;
+      if (!current()) return;
       const bundle: MasterBundle = {
         dailyBars: dBars as KlineBar[],
         weeklyBars: wBars as KlineBar[],
@@ -1395,17 +1388,14 @@ export default function ProChartTab({
         dividends: dv as StockDividendRow[],
         valHistory: vh as ValuationPoint[],
       };
-      masterCacheRef.current.set(t.secid, bundle);
+
       setActiveBundle(bundle);
       setLoadingMaster(false);
     });
-    return () => {
-      alive = false;
-    };
-  }, [sideOpen, sideTab, activePane.target, globalSnap?.stocks]);
+  }, false);
 
   const activeMasterBundle = useMemo(() => {
-    if (!globalSnap || !activeQuote || !activeBundle || activeQuote.secid !== activePane.target.secid) return null;
+    if (!showAnalysis || !globalSnap || !activeQuote || !activeBundle || activeQuote.secid !== activePane.target.secid) return null;
     const t = activePane.target;
     const daily = preciseDaily(activeBundle.dailyBars,activeQuote,'101',1);
     const tech = buildTechnicalDiagnosis(daily, activeQuote);
@@ -1462,7 +1452,7 @@ export default function ProChartTab({
           })
         : null;
     return { report, deep, costEval };
-  }, [activeQuote, activeBundle, activePane.target, globalSnap, masterStyle, activeCost]);
+  }, [showAnalysis, activeQuote, activeBundle, activePane.target, globalSnap, masterStyle, activeCost]);
 
   // Sync external initial target
   useEffect(() => {
@@ -2352,7 +2342,7 @@ export default function ProChartTab({
                       </div>
                     )}
 
-                    <p className="pro-master-plan">{activeMasterBundle.report.actionPlan}</p>
+                    <p className="muted-sm">{analysisStamp(activeQuote,activeBundle?.financials[0]?.report_date,activeBundle?.dailyBars.slice(-1)[0]?.label)}</p><p className="pro-master-plan">{activeMasterBundle.report.actionPlan}</p>
 
                     <div className="pro-master-list">
                       {activeMasterBundle.report.verdicts.map((v) => (

@@ -52,3 +52,13 @@ test('ETF estimate must agree with quoted premium and cannot fall back to prior 
   fields[77]='3';
   assert.equal(api.tencentNav(fields,4.007).estNav,null);
 });
+
+test('new session appends exactly once and stale quotes cannot move time backwards',()=>{
+  const bars=[{time:'2026-12-22',volume:300}];
+  const q={secid:'1.600519',tradeDate:'20261223',tradeStamp:'20261223093002',price:12,open:11,high:12,low:10,volume:3,amountYi:1};
+  const next=api.preciseDaily(bars,q,'101',1);
+  assert.equal(next.length,2);
+  assert.equal(api.preciseDaily(next,q,'101',1).length,2);
+  assert.equal(api.acceptsQuote(q,{...q,tradeStamp:'20261223093001'}),false);
+  assert.equal(api.acceptsQuote(q,{...q,volume:1}),false);
+});
