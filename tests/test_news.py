@@ -238,3 +238,16 @@ def test_x_challenge_stops_enrichment_and_does_not_cache_abstract(tmp_path, monk
         update_news.sync_full_articles(client, items, {}, now=now)
         assert not list(tmp_path.glob("*.json"))
         assert all(not it["has_full_article"] for it in items)
+
+
+def test_long_feed_beats_teaser_without_spending_enrichment_budget(monkeypatch):
+    import httpx
+    monkeypatch.delenv("NEWS_SKIP_FX", raising=False)
+    body = "長期投資指數基金，分散風險並比較資產配置與實際報酬。" * 45
+    h = {"handle": "sample", "lang": "zh", "long_only": True}
+    post = {"url": "https://x.com/sample/status/1234", "published_raw": datetime.now(UTC).isoformat()}
+    rows = [{**post, "body": "預覽"}, {**post, "body": body}]
+    with httpx.Client(transport=httpx.MockTransport(lambda req: pytest.fail("unnecessary request"))) as client:
+        found, count = update_news.curate_x_posts(client, rows, [h], [])
+    assert count == 0 and len(found) == 1
+    assert found[0]["kind"] == "essay" and found[0]["source_char_count"] == len(body)

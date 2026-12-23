@@ -331,7 +331,7 @@ export interface NewsSnapshot {
     by_platform: Record<string, number>;
     today_picks: string[];
     daily_14d?: { date: string; count: number }[];
-    source_health: Record<string, { name: string; status: string; count: number; error?: string }>;
+    source_health: Record<string, { name: string; status: string; count: number; last_success?: string | null; error?: string }>;
   };
   items: NewsItem[];
 }

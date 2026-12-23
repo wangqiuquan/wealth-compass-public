@@ -44,6 +44,8 @@
     }
   ],
   "x_handles": [
+    { "handle": "HuangSaber", "author": "黃紹博", "topic_hint": "index_dca", "weight": 0.90, "lang": "zh", "long_only": true },
+    { "handle": "Warren0Guan", "author": "老管解牛", "topic_hint": "macro", "weight": 0.90, "lang": "zh", "long_only": true },
     { "handle": "antibearthesis", "author": "Noah", "topic_hint": "wealth", "weight": 0.96, "lang": "en", "long_only": true },
     { "handle": "ruierauoe", "author": "Ruier", "topic_hint": "index_dca", "weight": 0.96, "lang": "zh", "long_only": true },
     { "handle": "morganhousel", "author": "Morgan Housel", "topic_hint": "beginner", "weight": 0.97, "lang": "en" },

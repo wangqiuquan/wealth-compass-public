@@ -6,6 +6,9 @@ on:
     - cron: "0 0 * * *"
     - cron: "30 9 * * *"
     - cron: "0 13 * * *"
+    # Check for missed or delayed updates 47 minutes after each target.
+    - cron: "47 0,13 * * *"
+    - cron: "17 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -23,7 +26,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+        with:
+          ref: main
+
+      - name: Check snapshot freshness
+        id: freshness
+        env:
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone, timedelta
+          now = datetime.now(timezone.utc)
+          targets = [now.replace(hour=h, minute=m, second=0, microsecond=0) for h,m in [(0,0),(9,30),(13,0)]]
+          due = max(t for t in targets if t <= now)
+          def recent(name):
+              try:
+                  with open(f'public/data/{name}-snapshot.json') as f:
+                      stamp = datetime.fromisoformat(json.load(f)['meta']['generated_at'])
+                  return due <= stamp <= now + timedelta(minutes=1)
+              except (ValueError, KeyError, OSError, TypeError):
+                  return False
+          skip = os.environ['SCHEDULED'] == 'true' and all(map(recent, ['global','news']))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('needed=' + str(not skip).lower(), file=f)
+          print(f'{now.isoformat()} due={due.isoformat()} skip={skip}')
+          PY
+
       - name: Set up Python 3.11
+        if: steps.freshness.outputs.needed == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -31,12 +62,19 @@ jobs:
           cache-dependency-path: scripts/requirements.txt
 
       - name: Install dependencies
+        if: steps.freshness.outputs.needed == 'true'
         run: pip install -r scripts/requirements.txt
 
       - name: Update global markets & dual thermometers
+        id: markets
+        continue-on-error: true
+        if: steps.freshness.outputs.needed == 'true'
         run: python scripts/update_global.py
 
       - name: Update multi-platform finance news & translate
+        id: news
+        continue-on-error: true
+        if: steps.freshness.outputs.needed == 'true'
         env:
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
@@ -46,14 +84,25 @@ jobs:
         run: python scripts/update_news.py
 
       - name: Commit updated snapshots if changed
+        if: steps.freshness.outputs.needed == 'true'
         run: |
-          if [ -z "$(git status --porcelain public/data/global-snapshot.json public/data/news-snapshot.json public/data/articles)" ]; then
+          # Stage only output from collectors that finished successfully.
+          if [ "${{ steps.news.outcome }}" = "success" ]; then
+            git add -A public/data/news-snapshot.json public/data/articles
+          fi
+          if [ "${{ steps.markets.outcome }}" = "success" ]; then
+            git add public/data/global-snapshot.json
+          fi
+          if git diff --cached --quiet; then
             echo "Snapshots unchanged; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A public/data/global-snapshot.json public/data/news-snapshot.json public/data/articles
           DATE_STR=$(python -c "import json; print(json.load(open('public/data/global-snapshot.json'))['meta']['latest_date'])")
           git commit -m "data: update wealth compass snapshots (${DATE_STR})"
-          git push
+          git push origin HEAD:main
+
+      - name: Report partial update
+        if: steps.markets.outcome == 'failure' || steps.news.outcome == 'failure'
+        run: echo "::warning::One or more collectors failed. Retained their prior snapshots."

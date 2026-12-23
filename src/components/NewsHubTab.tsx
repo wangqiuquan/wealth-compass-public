@@ -1,3 +1,4 @@
+import { formatTimeShort } from '../format';
 import React, { useEffect, useMemo, useState } from 'react';
 import type {
   MasterLibraryArticle,
@@ -123,6 +124,10 @@ export function NewsHubTab({
     return map;
   }, [allItems]);
 
+  const feeds = Object.values(newsSnap.stats.source_health ?? {});
+  const unavailable = feeds.filter(f=>f.status!=='ok');
+  const discovered = newsSnap.items.filter(it => it.platform==='x' && isDeepEssay(it) && !it.editorial_note).length;
+  const curated = newsSnap.items.filter(it => it.platform==='x' && isDeepEssay(it) && it.editorial_note).length;
   const xLongCount = allItems.filter(it => it.platform === 'x' && isDeepEssay(it)).length;
   const xLongActive = platform === 'x' && kind === 'essay' && onlyDeepEssays;
   const deepEssayCount = useMemo(
@@ -255,6 +260,14 @@ export function NewsHubTab({
             </button>
           </div>
         </div>
+
+        {feeds.length > 0 && <details className="source-health">
+          <summary>资讯快照 {formatTimeShort(newsSnap.meta.generated_at)} · {feeds.length-unavailable.length}/{feeds.length} 个来源正常
+            {' · '}X 长文自动发现 {discovered} 篇，指定收录 {curated} 篇</summary>
+          <p>来源状态按本轮采集统计。长文数量按当前文库统计，包含已有导读。</p>
+          {unavailable.map(f=><div key={f.name}>{f.name} · {f.status==='partial' ? '部分作者未返回' : f.status==='empty' ? '暂无新内容' : '本轮读取失败'}
+            {f.last_success && ' · 上次成功 '+formatTimeShort(f.last_success)}</div>)}
+        </details>}
 
         {/* Dual-track switcher: Daily Digest vs Permanent Masters Library */}
         <div className="news-track-switch" role="tablist" aria-label="精选阅读模式">

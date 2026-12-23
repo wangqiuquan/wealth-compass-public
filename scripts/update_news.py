@@ -117,6 +117,7 @@ NOISE_BLOCKLIST_EN: tuple[str, ...] = (
 )
 
 FINANCE_CORE_KWS_ZH: tuple[str, ...] = (
+    "投資", "風險", "報酬", "資產配置", "指數", "股價", "營收", "財報", "現金流", "債券", "匯率", "通膨",
     "理财", "财商", "估值", "市盈率", "市净率", "分红", "股息", "护城河", "商业模式",
     "资产配置", "指数", "定投", "复利", "利率", "国债", "通胀", "通缩", "宏观",
     "财报", "现金流", "自由现金流", "毛利率", "净利率", "负债", "安全边际", "赔率",
@@ -373,7 +374,9 @@ def _http_get(
             if attempt >= retries:
                 break
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in {429, 503}:
+            if status in {401, 403, 404, 429}:
+                break
+            if status == 503:
                 time.sleep(0.8 * (attempt + 1))
             else:
                 time.sleep(0.4 * (attempt + 1))
@@ -604,10 +607,10 @@ def fetch_x_via_twitterapi_io(
                 retries=1,
             )
             tweets = ((r.json().get("data") or {}).get("tweets")) or []
-            for tw in tweets[:8]:
+            for tw in tweets[:20]:
                 if tw.get("isReply") or tw.get("retweeted_tweet"):
                     continue
-                raw_text = str(tw.get("text") or "").strip()
+                raw_text = str((tw.get("note_tweet") or {}).get("text") or tw.get("text") or "").strip()
                 clean = clean_tweet_text(raw_text)
                 if matches_noise_blocklist(clean, clean):
                     continue
@@ -654,12 +657,12 @@ def fetch_x_via_official_api(
                 continue
             t_resp = _http_get(
                 client,
-                f"https://api.x.com/2/users/{uid}/tweets?max_results=10&exclude=retweets,replies&tweet.fields=created_at,public_metrics",
+                f"https://api.x.com/2/users/{uid}/tweets?max_results=20&exclude=retweets,replies&tweet.fields=created_at,public_metrics,note_tweet",
                 headers=auth,
                 retries=1,
             )
             for tw in (t_resp.json().get("data") or []):
-                clean = clean_tweet_text(str(tw.get("text") or ""))
+                clean = clean_tweet_text(str((tw.get("note_tweet") or {}).get("text") or tw.get("text") or ""))
                 if matches_noise_blocklist(clean, clean):
                     continue
                 pm = tw.get("public_metrics") or {}
@@ -708,10 +711,12 @@ def fetch_x_via_rsshub(
                 break
             except Exception as exc:  # noqa: BLE001
                 last_err = type(exc).__name__
+                if getattr(getattr(exc, "response", None), "status_code", None) in (403, 429):
+                    break
         if fetched_items is None:
             errs[f"x_{handle}"] = last_err
             continue
-        for e in fetched_items[:20]:
+        for e in fetched_items[:40]:
             raw_title = strip_html(e.get("title") or "")
             if raw_title.startswith("RT ") or raw_title.startswith("Re "):
                 continue
@@ -754,15 +759,20 @@ def curate_x_posts(
             continue
         h = authors[match[1].lower()]
         url = f"https://x.com/{h['handle']}/status/{match[2]}"
-        candidates.setdefault(url, {**row, "url": url, "_handle": h})
+        previous = candidates.get(url)
+        if not previous or len(row.get("body", "")) > len(previous.get("body", "")):
+            candidates[url] = {**row, "url": url, "_handle": h}
 
     # Prioritize explicit picks and article links. Interleave the rest by author.
     counts: Counter[str] = Counter()
     def priority(row: dict[str, Any]) -> tuple[int, int]:
         handle = row["_handle"]["handle"]
         counts[handle] += 1
-        rank = (0 if row["url"].lower() in editorial else 1 if row.get("_article_hint")
-                else 2 if len(row.get("body", "")) >= MIN_X_ESSAY_CHARS else 3)
+        # Reserve discovery capacity for likely long-form candidates, including URL-only previews.
+        rank = (0 if row.get("_article_hint") and row["url"].lower() not in editorial
+                else 1 if row["url"].lower() in editorial
+                else 2 if row["_handle"].get("long_only") and len(row.get("body", "")) < MIN_X_ESSAY_CHARS
+                else 3)
         return rank, counts[handle]
 
     out: list[dict[str, Any]] = []
@@ -776,7 +786,9 @@ def curate_x_posts(
         pick = editorial.get(url.lower())
         tid = url.rsplit("/", 1)[-1]
         parsed = None
-        if not skip_fx and attempts < MAX_FX_ENRICH:
+        complete_feed = (len(row.get("body", "")) >= MIN_X_ESSAY_CHARS
+                         and not row.get("_article_hint") and not pick)
+        if not complete_feed and not skip_fx and attempts < MAX_FX_ENRICH:
             attempts += 1
             try:
                 r = client.get(f"https://api.fxtwitter.com/{handle}/status/{tid}", timeout=8.0)
@@ -795,7 +807,11 @@ def curate_x_posts(
             if parsed["handle"] and parsed["handle"].lower() != handle.lower():
                 continue
             fx_ok += 1
-            body = parsed["text"] if native else clean_tweet_text(parsed["text"]) or body
+            richer = clean_tweet_text(parsed["text"])
+            if native:
+                body = parsed["text"]
+            elif len(richer) > len(body):
+                body = richer
             published = parsed["created_at"] or published
             engagement = {k: parsed[k] for k in ("likes", "retweets", "replies")}
         if not native and pick and pick.get("title") and pick.get("summary_zh") and pick.get("published_raw"):
@@ -1866,9 +1882,12 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
     now = datetime.now(UTC)
     now_bj = now.astimezone(BEIJING_TZ)
     existing: list[dict[str, Any]] = []
+    prior_health: dict[str, Any] = {}
     if OUTPUT_PATH.exists():
         try:
-            existing = json.loads(OUTPUT_PATH.read_text(encoding="utf-8")).get("items") or []
+            prior = json.loads(OUTPUT_PATH.read_text(encoding="utf-8"))
+            existing = prior.get("items") or []
+            prior_health = (prior.get("stats") or {}).get("source_health") or {}
         except json.JSONDecodeError:
             existing = []
     tr_cache = build_translation_cache(existing)
@@ -1967,9 +1986,11 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
         raw.extend(x_rows)
         health["x_native"] = {
             "name": f"X 精选博主 ({x_engine})",
-            "status": "ok" if x_rows else ("error" if x_errs else "empty"),
+            "status": ("error" if len(x_errs) >= len(x_handles) else "partial") if x_errs else ("ok" if x_rows else "empty"),
             "count": len(x_rows),
             "failed_handles": len(x_errs),
+            "auto_long_reads": sum(r["kind"] == "essay" and not r.get("editorial") for r in x_rows),
+            "editorial_long_reads": sum(bool(r.get("editorial")) for r in x_rows),
             "fx_enriched": fx_ok,
             "long_reads": sum(r["kind"] == "essay" for r in x_rows),
         }
@@ -2058,6 +2079,10 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
         full_stats = sync_full_articles(client, items, raw_full_by_id, now=now)
         print(f"[FULL_ARTICLES] active={full_stats['active']} new={full_stats['new']} dropped_short={full_stats['dropped_short']} deleted={full_stats['deleted']} total_kb={full_stats['total_kb']}", flush=True)
 
+    for key, info in health.items():
+        previous = prior_health.get(key) or {}
+        info["last_success"] = (now_bj.isoformat() if info["status"] == "ok" and info["count"]
+                                else previous.get("last_success"))
     by_topic = Counter(it["topic"] for it in items)
     by_kind = Counter(it["kind"] for it in items)
     by_platform = Counter(it["platform"] for it in items)
@@ -2076,7 +2101,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             "full_article_active": full_stats["active"],
             "dropped_short_blogs": full_stats["dropped_short"],
             "trafilatura_enabled": trafilatura is not None,
-            "version": "wealth-compass-news-v6",
+            "version": "wealth-compass-news-v7",
         },
         "topics": cfg["topics"],
         "stats": {
