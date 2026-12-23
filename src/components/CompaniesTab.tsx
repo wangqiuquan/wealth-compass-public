@@ -610,7 +610,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                       ))}
                     </div>
                     <p className="sheet-verdict">
-                      <strong>初诊建议：</strong>{mr.actionPlan}
+                      <strong>初诊依据 · </strong>{mr.actionPlan}
                     </p>
                   </section>
                 );

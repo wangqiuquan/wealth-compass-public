@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 
 // Exercise the same TypeScript modules as the browser without a second build tree.
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/services/live'; export * from './src/services/eastmoney';",
+  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/live'; export * from './src/services/eastmoney';",
     resolveDir: process.cwd() },
   bundle: true, format: 'esm', write: false,
 });
@@ -61,4 +61,30 @@ test('new session appends exactly once and stale quotes cannot move time backwar
   assert.equal(api.preciseDaily(next,q,'101',1).length,2);
   assert.equal(api.acceptsQuote(q,{...q,tradeStamp:'20261223093001'}),false);
   assert.equal(api.acceptsQuote(q,{...q,volume:1}),false);
+});
+
+test('price alone never changes quality and missing valuations abstain',()=>{
+ const f={price:12,roe:0.2,rank:0.3,ma20:11,sales:0.12};
+ const get=x=>api.reportFor(x,'balanced','stock');
+ const a=get(f), b=get({...f,price:10,rank:0.15});
+ assert.equal(a.evidence.quality,b.evidence.quality);
+ assert.notEqual(a.evidence.valuation,b.evidence.valuation);
+ assert.equal(get({...f,rank:null}).compositeScore,'—');
+ assert.equal(a.verdicts.length,11);
+ assert.equal(a.verdicts.find(v=>v.name.includes('博格')).score,null);
+ assert.equal(get({...f,etf:true}).compositeScore,'—');
+});
+
+test('journal is idempotent and source failures do not close an episode',async()=>{
+ const {record}=await import('../scripts/journal.mjs');
+ const input={id:'600519.SH',price:12,roe:0.2,rank:0.3,sales:0.2,selected:true};
+ const apply=(s,b,r)=>record(s,b,b,[r],new Set(['SH']));
+ const a=apply({},'10:15',input);
+ assert.equal(a.events[0].event,'enter');
+ assert.equal(apply(a.state,'10:15',input).events.length,0);
+ const c=apply(a.state,'10:30',{...input,missing:true});
+ assert.equal(c.events.length,0);
+ const d=apply(c.state,'10:45',{...input,selected:false});
+ assert.equal(d.events[0].event,'exit');
+ assert.equal(d.events[0].episode,a.events[0].episode);
 });

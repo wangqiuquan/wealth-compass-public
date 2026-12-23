@@ -2342,7 +2342,7 @@ export default function ProChartTab({
                       </div>
                     )}
 
-                    <p className="muted-sm">{analysisStamp(activeQuote,activeBundle?.financials[0]?.report_date,activeBundle?.dailyBars.slice(-1)[0]?.label)}</p><p className="pro-master-plan">{activeMasterBundle.report.actionPlan}</p>
+                    <p className="muted-sm">{analysisStamp(activeQuote,activeBundle?.financials[0]?.report_date,activeBundle?.dailyBars.slice(-1)[0]?.label)}</p><p className="pro-master-plan">{activeMasterBundle.report.actionPlan} · 覆盖 {activeMasterBundle.report.evidence.coverage}% · 规则推演</p>
 
                     <div className="pro-master-list">
                       {activeMasterBundle.report.verdicts.map((v) => (

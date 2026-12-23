@@ -127,11 +127,11 @@ function MastersRoundtableBlock({
     <div className="sheet-section masters-section">
       <div className="sheet-sec-head masters-head-row">
         <div>
-          <h3>投资大师实时圆桌会诊与行动参考</h3>
+          <h3>投资大师圆桌 · 研究推演</h3>
           <span className="muted-sm">
             {report.mode === 'etf'
-              ? 'ETF 专属三派会诊（指数配置 + 周期温度 + 趋势动量），随实时行情与溢折率动态重算'
-              : '六大流派规则化蒸馏，联动实时股价、扣非、现金流、分红、大盘温度与技术均线'}
+              ? 'ETF 多视角分析（指数配置 + 周期温度 + 趋势动量），随实时行情与溢折率动态重算'
+              : '独立指标评分，联动实时股价、扣非、现金流、分红、大盘温度与技术均线'}
           </span>
         </div>
         <div className="style-switch-group" role="group" aria-label="投资风格权重">
@@ -162,8 +162,9 @@ function MastersRoundtableBlock({
           )}
         </div>
         <div className="masters-comp-plan">
+          <p className="muted-sm">{report.evidence.axes.map(a=>a.name+' '+(a.score??'—')).join(' · ')} · 数据覆盖 {report.evidence.coverage}%</p>
           <p className="masters-action-text">
-            <strong>实时行动节奏：</strong>{report.actionPlan}
+            <strong>判断依据 · </strong>{report.actionPlan}
           </p>
           {report.invalidationRules.length > 0 && (
             <ul className="masters-redlines">
@@ -182,16 +183,16 @@ function MastersRoundtableBlock({
             <div className="master-card-top">
               <div>
                 <strong>{v.name}</strong>
-                <span className="master-school">{v.school} · 权重 {Math.round(v.weight * 100)}%</span>
+                <span className="master-school">{v.school} · {v.source}</span>
               </div>
               <span className={`verdict-pill tone-${v.tone}`}>{v.badge}</span>
             </div>
-            <div className="master-score-row mono">
+            {v.score!==null && <div className="master-score-row mono">
               <div className="master-bar-track">
                 <div className={`master-bar-fill tone-${v.tone}`} style={{ width: `${v.score}%` }} />
               </div>
               <strong>{v.score}</strong>
-            </div>
+            </div>}
             {v.signals.length > 0 && (
               <div className="master-signals mono">
                 {v.signals.map((sig, idx) => (
@@ -200,7 +201,7 @@ function MastersRoundtableBlock({
               </div>
             )}
             <p className="master-comment">{v.comment}</p>
-            {v.quote && <p className="master-quote">“{v.quote}”</p>}
+
           </article>
         ))}
       </div>
@@ -1845,7 +1846,7 @@ export function ChartTerminalTab({
                     <span><strong>参考价格锚：</strong>{deepHealth.priceAnchors.modeLabel}</span>
                     <span className="mono muted-sm">
                       {deepHealth.priceAnchors.grahamNumber !== null ? `格雷厄姆数 ¥${deepHealth.priceAnchors.grahamNumber.toFixed(dec)} · ` : ''}
-                      10Y国债锚 {deepHealth.priceAnchors.cn10yPct.toFixed(2)}%
+                      10Y国债锚 {deepHealth.priceAnchors.cn10yPct?.toFixed(2) ?? '缺失'}%
                     </span>
                   </div>
                   <div className="anchor-scale">
@@ -1988,7 +1989,7 @@ export function ChartTerminalTab({
                   <div className="sheet-sec-head">
                     <h3>真金白银分红与股息率对比</h3>
                     <span className="muted-sm mono">
-                      对比中国 10Y 国债 {deepHealth.priceAnchors.cn10yPct.toFixed(2)}%
+                      对比中国 10Y 国债 {deepHealth.priceAnchors.cn10yPct?.toFixed(2) ?? '缺失'}%
                     </span>
                   </div>
                   <div className="div-compare-box">

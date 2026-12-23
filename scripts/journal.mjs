@@ -1,0 +1,40 @@
+import {build} from 'esbuild';
+const compiled=await build({entryPoints:['src/services/research.ts'],bundle:true,write:false,format:'esm'});
+export const {RULE,evaluateFacts,interpret,styles}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+
+export function review(item,style='balanced'){
+  const d=evaluateFacts(item,style);
+  const lenses=interpret(item,d).map(v=>[v.id,v.score]);
+  return {score:d.score,coverage:d.coverage,why:d.why,risks:d.risks,label:d.label,lenses};
+}
+
+// A run id denotes the source observation slot, not the time of a retry.
+export function record(previous,batch,at,rows,markets,style='balanced'){
+  const state=structuredClone(previous);
+  const key=RULE+'/'+style;
+  const book=state[key]??={active:{},last:''};
+  const events=[];
+  if(batch<=book.last) return {state,events};
+  book.last=batch;
+  const next=new Map(rows.map(x=>[x.id,x]));
+  for(const id of new Set([...Object.keys(book.active),...next.keys()])){
+    const before=book.active[id];
+    const market=id.split('.')[1];
+    if(!markets.has(market)) continue;
+    const item=next.get(id);
+    if(!item || item.missing) continue;
+    const snapshot=item && review(item,style);
+    if(snapshot?.score===null) continue;
+    const selected=item?.selected;
+    if(!selected&&!before) continue;
+    const event=selected?before?'change':'enter':'exit';
+    const episode=before?.episode??[key,id,batch].join('/');
+    const signature=JSON.stringify([snapshot?.label,snapshot?.risks,item?.reportDate,snapshot?.lenses.map(([,n])=>n==null?null:n>=65?1:n<40?-1:0)]);
+    if(event==='change' && before.signature===signature && Math.abs(before.score-snapshot.score)<5) continue;
+    if(selected) book.active[id]={episode,score:snapshot.score,signature};
+    else delete book.active[id];
+    events.push({episode,event,batch,at,id,style,rule:RULE,inputs:item,opinion:snapshot,
+      reason:selected?snapshot.why:'本轮未达到筛选条件或退出前列'});
+  }
+  return {state,events};
+}
