@@ -11,7 +11,9 @@ const batch=at.slice(0,14)+String(Math.floor(+time.slice(3)/15)*15).padStart(2,'
 const home=dir+'/'+day.slice(0,7);
 mkdirSync(home,{recursive:true});
 const previous=read(dir+'/latest.json',{lists:{},recent:[]});
-if(previous.at && previous.at>=at) process.exit(0);
+const file=home+'/'+day+'.json';
+const log=read(file,{day,events:[],closing:{},runs:[]});
+if((previous.at && previous.at>=at) || log.runs.some(r=>r.batch===batch)) process.exit(0);
 const active=new Set(Object.keys(markets).filter(m=>{
   const a=markets[m];
   return a.asof===day.replaceAll('-','') && a.screened>=a.total*0.35 &&
@@ -40,6 +42,9 @@ for(const x of universe){
   delete x.volume;
 }
 const events=[], lists={};
+const open=new Set([...fresh].filter(m=>active.has(m)||!previous.at||previous.at.slice(0,10)!==day));
+const asOf=Object.fromEntries(Object.keys(markets).map(m=>[m,open.has(m)?at:previous.asOf?.[m]??previous.at]));
+const excluded=(raw.ineligible??[]).map(x=>({...x,date:day}));
 let state=read(dir+'/state.json',{});
 for(const style of styles){
   const rows=universe.map(x=>({...x,d:evaluateFacts(x,style)}));
@@ -61,16 +66,13 @@ for(const style of styles){
     }
   }
   // Permit one after-close baseline on the first run of a day. Do not backdate to the close.
-  const open=new Set([...fresh].filter(m=>active.has(m)||!previous.at||previous.at.slice(0,10)!==day));
   const prior=previous.lists[style]||[];
   lists[style]=[...picks.filter(r=>open.has(r.id.split('.')[1])),...prior.filter(r=>!open.has(r.id.split('.')[1]))];
-  const result=record(state,batch,at,rows.map(({d,...row})=>row),open,style);
+  const result=record(state,batch,at,rows.map(({d,...row})=>row).concat(excluded),open,style);
   state=result.state;
   events.push(...result.events);
 }
-const file=home+'/'+day+'.json';
-const log=read(file,{day,events:[],closing:{},runs:[]});
-if(!log.runs.some(r=>r.batch===batch))log.runs.push({at,batch,markets});
+log.runs.push({at,batch,markets});
 log.events.push(...events);
 const etfs={'510300.SH':'沪深300','159915.SZ':'创业板指','510880.SH':'上证红利'};
 const daily=global.stocks.map(s=>{
@@ -96,5 +98,5 @@ const recent=[...events.reverse(),...previous.recent].slice(0,100).map(({inputs,
  inputs?{...e,name:inputs.name,price:inputs.price}:e);
 save(file,log);
 save(dir+'/state.json',state);
-save(dir+'/latest.json',{at,markets,lists,recent,rule:RULE,closing:Object.keys(log.closing).length});
+save(dir+'/latest.json',{at,markets,asOf,lists,recent,rule:RULE,closing:Object.keys(log.closing).length});
 console.log(at,lists.balanced.length,events.length,Object.keys(log.closing).length);

@@ -489,13 +489,13 @@ export function buildLiveStockAnalysis(
       valText = '近一年整体仍处于亏损或盈利极薄状态，不能简单用市盈率判断是否便宜。';
     }
   } else {
-    const pctRef = pe5yPct !== null ? pe5yPct : pb5yPct !== null ? pb5yPct : price5yPct;
+    const pctRef = pe5yPct ?? pb5yPct;
     const pctLabel = pe5yPct !== null ? 'PE-TTM 估值' : pb5yPct !== null ? 'PB 市净率' : '5年股价位置';
     if (pctRef !== null) {
       if (pctRef <= 0.3) {
         valBadge = '便宜';
         valTone = 'low';
-        valText = `当前${pctLabel}处于近5年最低的 ${Math.round(pctRef * 100)}% 区间，历史上这个位置赔率偏有利。`;
+        valText = `当前${pctLabel}处于近5年最低的 ${Math.round(pctRef * 100)}% 区间，需排查盈利下修和行业变化。`;
       } else if (pctRef <= 0.7) {
         valBadge = '合理';
         valTone = 'mid';
@@ -584,20 +584,22 @@ export function buildLiveStockAnalysis(
 
   const isCheap = valBadge === '便宜';
   const isQuality = profBadge === '印钞机级' || profBadge === '赚钱能力强';
-  let actionHint = '质量与估值总体均衡：可继续跟踪下一期财报变化，不急于一次性重仓。';
-  if (isCheap && isQuality) {
-    actionHint = '典型「好公司 + 好价格」候选：位置偏低且赚钱效率高，值得优先研究并分批观察。';
-  } else if (isQuality && valBadge === '偏贵') {
-    actionHint = '典型「好公司但偏贵」：生意质量优秀，但当前价格偏高，更适合加入自选耐心等回调。';
+  let actionHint = '结合后续财报观察资本回报与现金流能否同步改善。';
+  if (peCur !== null && peCur < 0) {
+    actionHint = '当前处于亏损期，需核实经营现金流和债务到期安排。';
+  } else if (pe5yPct === null && pb5yPct === null) {
+    actionHint = '缺少可比估值，股价位置无法说明公司是否便宜。';
   } else if (isCheap && growBadge === '短期承压') {
-    actionHint = '估值/股价便宜但业绩暂未企稳：需警惕「价值陷阱」，建议等营收利润重新转正再重点跟踪。';
-  } else if (peCur !== null && peCur < 0) {
-    actionHint = '当前仍处亏损期：更适合用行业拐点与现金流安全度评估，控制小仓位严防情绪波动。';
+    actionHint = '估值偏低且业绩承压，需排查盈利下修造成的价值陷阱。';
+  } else if (isCheap && isQuality) {
+    actionHint = '历史估值偏低且资本回报较高，需核实回报能否持续。';
+  } else if (isQuality && valBadge === '偏贵') {
+    actionHint = '经营回报较强，估值也偏高。盈利低于预期时，价格可能更敏感。';
   }
 
   // Reference composite score (0-100)
   let score = 50;
-  const pctForScore = pe5yPct ?? pb5yPct ?? price5yPct;
+  const pctForScore = pe5yPct ?? pb5yPct;
   if (pctForScore !== null) score += (0.5 - pctForScore) * 32;
   if (annRoe !== null) score += Math.min(20, Math.max(-10, (annRoe - 0.1) * 100));
   if (profYoy !== null) score += Math.min(12, Math.max(-12, profYoy * 35));
@@ -713,20 +715,20 @@ export function buildEtfMetrics(
   const refLabel = matchedIndex?.pe_pct !== null && matchedIndex?.pe_pct !== undefined ? `${matchedIndex.name} PE分位` : '5年价格位置';
   let valBadge = '待观察';
   let valTone: EtfMetrics['liquidityTone'] = 'mid';
-  let valText = '样本数据有限，建议结合长期定投分散买入时点。';
+  let valText = '缺少可比较的历史数据。';
   if (refPct !== null) {
     if (refPct <= 0.3) {
-      valBadge = '便宜可定投';
+      valBadge = '历史低位';
       valTone = 'low';
-      valText = `${refLabel}仅 ${Math.round(refPct * 100)}%，处于历史偏低打折区间，适合按计划分批攒份额。`;
+      valText = `${refLabel}仅 ${Math.round(refPct * 100)}%，处于历史偏低区间，仍需核实盈利与成分变化。`;
     } else if (refPct <= 0.7) {
-      valBadge = '合理可持有';
+      valBadge = '历史中段';
       valTone = 'mid';
-      valText = `${refLabel}位于 ${Math.round(refPct * 100)}%，不贵不便宜，维持常规节奏即可。`;
+      valText = `${refLabel}位于 ${Math.round(refPct * 100)}%，处在历史中段。`;
     } else {
-      valBadge = '偏贵别追高';
+      valBadge = '历史高位';
       valTone = 'high';
-      valText = `${refLabel}已达 ${Math.round(refPct * 100)}%，情绪偏热，追高容易买在阶段高位。`;
+      valText = `${refLabel}已达 ${Math.round(refPct * 100)}%，处在历史偏高区间。`;
     }
   }
 
@@ -739,16 +741,16 @@ export function buildEtfMetrics(
     if (pp > 1.5) {
       premBadge = '明显溢价';
       premTone = 'high';
-      premText += `场内价格比估净值贵了 +${pp.toFixed(2)}%！注意溢价回落风险，别在明显溢价时抢筹。`;
+      premText += `场内价格比估净值贵了 +${pp.toFixed(2)}%，留意溢价回落风险。`;
     } else if (pp < -0.5) {
-      premBadge = '折价优势';
+      premBadge = '估算折价';
       premTone = 'low';
-      premText += `相对估净值折价 ${pp.toFixed(2)}%，买卖摩擦较低。`;
+      premText += `相对估净值折价 ${pp.toFixed(2)}%，仍需考虑买卖价差。`;
     } else {
-      premText += `估算折溢价仅 ${pp >= 0 ? '+' : ''}${pp.toFixed(2)}%，价格紧贴净值，买卖放心。`;
+      premText += `估算折溢价仅 ${pp >= 0 ? '+' : ''}${pp.toFixed(2)}%，估净值与真实净值可能有偏差。`;
     }
   } else {
-    premText += amt >= 2 ? '大资金进出顺畅、滑点极低。' : amt >= 0.3 ? '普通个人投资者买卖基本无压力。' : '挂单可能偏薄，下单建议用限价单避免滑点。';
+    premText += '暂无可靠估净值，成交金额无法单独说明买卖价差和滑点。';
   }
 
   // 3. Volatility & Drawdown
@@ -757,22 +759,13 @@ export function buildEtfMetrics(
   const volTone: EtfMetrics['liquidityTone'] = volPct >= 28 ? 'warn' : volPct >= 16 ? 'mid' : 'low';
   const volText = volAnn === null ? '历史数据不足，无法计算波动率。' : `近 60 日年化波动率 ${volPct.toFixed(1)}%；近 1 年最大回撤 ${mdd1y !== null ? (Math.abs(mdd1y) * 100).toFixed(1) : '—'}%${mdd3y !== null ? `，近 3 年最大回撤 ${(Math.abs(mdd3y) * 100).toFixed(1)}%` : ''}。买入前问自己：能接受账面临时浮亏这个幅度吗？`;
 
-  // 4. Dollar-cost averaging fit
-  const fitBadge = valBadge === '便宜可定投' ? '适合定投' : valBadge === '偏贵别追高' ? '控制仓位' : '按月攒股';
-  const fitTone = valBadge === '便宜可定投' ? 'low' : valBadge === '偏贵别追高' ? 'high' : 'mid';
-  const fitText =
-    matchedIndex && matchedIndex.dividend_yield > 0
-      ? `对应指数股息率约 ${(matchedIndex.dividend_yield > 1 ? matchedIndex.dividend_yield : matchedIndex.dividend_yield * 100).toFixed(2)}%。买 ETF 就像买一篮子好公司，不怕单只踩雷，但仍忌一次性梭哈。`
-      : 'ETF 天生分散单只股票爆雷风险，最适合用闲钱分批定投、低估多买、过热少买。';
-
-  const actionHint =
-    premiumRate !== null && premiumRate > 0.015
-      ? '提示：当前场内存在明显溢价，建议先观察等待溢价回落至 0.5% 以内再操作。'
-      : valBadge === '便宜可定投'
-      ? '综合位置与流动性：处于相对友好区间，适合按月/按周定投积累份额。'
-      : valBadge === '偏贵别追高'
-      ? '综合位置偏高：已有持仓注意控制风险与分批止盈，新资金宜保持耐心。'
-      : '综合指标均衡：适合作为长期配置篮子按纪律持有与再平衡。';
+  const fitBadge = matchedIndex ? '核对指数' : '指数待核';
+  const fitTone = 'mid';
+  const fitText = '核对指数编制规则、持仓集中度、跟踪误差和基金费率。行业基金的持仓可能高度集中。';
+  const actionHint = premiumRate !== null && premiumRate > 0.015
+    ? '场内价格明显高于估净值。即使指数不变，溢价回落也会影响场内价格。'
+    : matchedIndex?.pe_pct == null ? '缺少对应指数估值。历史价格位置无法说明指数是否低估。'
+    : '结合成分股盈利变化核对估值分位，留意指数调整带来的可比性变化。';
 
   return {
     ret1y,

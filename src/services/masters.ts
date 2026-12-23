@@ -504,9 +504,9 @@ export function evaluateCostBasis(args: {
   let note = `参考上沿目标 ¥${targetPrice?.toFixed(decimals) ?? '—'}，下方防守锚 ¥${riskPrice.toFixed(decimals)}。`;
   if (rewardRiskRatio !== null) {
     if (rewardRiskRatio >= 2.5) note = `以 ¥${costPrice.toFixed(decimals)} 测算，参考盈亏比 ${rewardRiskRatio.toFixed(2)}:1 较优，上方空间显著大于下方支撑回撤。`;
-    else if (rewardRiskRatio >= 1.2) note = `以 ¥${costPrice.toFixed(decimals)} 测算，参考盈亏比 ${rewardRiskRatio.toFixed(2)}:1 适中，更适合分批配置而非梭哈。`;
-    else if (upsideToTargetPct !== null && upsideToTargetPct <= 0) note = `该买入价已高于历史中枢及压力参考区，追高安全垫较薄，建议等待回调。`;
-    else note = `以 ¥${costPrice.toFixed(decimals)} 测算，参考盈亏比仅 ${rewardRiskRatio.toFixed(2)}:1 偏弱，耐心等更低价位更划算。`;
+    else if (rewardRiskRatio >= 1.2) note = `以 ¥${costPrice.toFixed(decimals)} 测算，参考盈亏比 ${rewardRiskRatio.toFixed(2)}:1 适中，上沿与下沿均为情景假设。`;
+    else if (upsideToTargetPct !== null && upsideToTargetPct <= 0) note = `该买入价已高于历史中枢及压力参考区，按该情景测算的上行空间有限。`;
+    else note = `以 ¥${costPrice.toFixed(decimals)} 测算，参考盈亏比仅 ${rewardRiskRatio.toFixed(2)}:1 偏弱，结果对下沿假设敏感。`;
   }
 
   return {

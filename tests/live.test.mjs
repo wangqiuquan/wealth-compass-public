@@ -87,6 +87,9 @@ test('journal is idempotent and source failures do not close an episode',async()
  const d=apply(c.state,'10:45',{...input,selected:false});
  assert.equal(d.events[0].event,'exit');
  assert.equal(d.events[0].episode,a.events[0].episode);
+ const negative=apply(a.state,'10:30',{...input,rank:null,selected:false,ineligible:true,pe:-2});
+ assert.equal(negative.events[0].event,'exit');
+ assert.match(negative.events[0].reason,/市盈率转负/);
 });
 
 test('historical lens sees only available dates and uses first subsequent close',async()=>{

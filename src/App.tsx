@@ -122,6 +122,7 @@ export default function App() {
   useEffect(() => {
     const onHash = () => {
       const parsed = parseHash();
+      setActiveNews(null);
       setTab(parsed.tab);
       if ((parsed.tab === 'chart' || parsed.tab === 'pro') && parsed.code) {
         const { exch, secid } = inferSecid(parsed.code);

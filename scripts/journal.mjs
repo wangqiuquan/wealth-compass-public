@@ -23,10 +23,10 @@ export function record(previous,batch,at,rows,markets,style='balanced'){
     if(!markets.has(market)) continue;
     const item=next.get(id);
     if(!item || item.missing) continue;
-    const snapshot=item && review(item,style);
-    if(snapshot?.score===null) continue;
-    const selected=item?.selected;
+    const selected=item.selected;
     if(!selected&&!before) continue;
+    const snapshot=review(item,style);
+    if(snapshot.score===null && !item.ineligible) continue;
     const event=selected?before?'change':'enter':'exit';
     const episode=before?.episode??[key,id,batch].join('/');
     const signature=JSON.stringify([snapshot?.label,snapshot?.risks,item?.reportDate,snapshot?.lenses.map(([,n])=>n==null?null:n>=65?1:n<40?-1:0)]);
@@ -34,7 +34,7 @@ export function record(previous,batch,at,rows,markets,style='balanced'){
     if(selected) book.active[id]={episode,score:snapshot.score,signature};
     else delete book.active[id];
     events.push({episode,event,batch,at,id,style,rule:RULE,inputs:item,opinion:snapshot,
-      reason:selected?snapshot.why:'本轮未达到筛选条件或退出前列'});
+      reason:selected?snapshot.why:item.ineligible?'市盈率转负，退出正 PE 比较范围':'本轮未达到筛选条件或退出前列'});
   }
   return {state,events};
 }

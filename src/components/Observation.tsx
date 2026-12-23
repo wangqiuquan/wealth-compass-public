@@ -4,15 +4,15 @@ import {evaluateFacts, interpret, type Facts} from '../services/research';
 import type {MasterStylePref} from '../types';
 
 type Pick=Facts & {name:string;id:string;change:number;peGrid:number[]};
-type Quote={price:number;change:number;stamp:string};
+export type Quote={price:number;change:number;stamp:string};
 type Snapshot={
-  at:string;rule:string;lists:Record<MasterStylePref,Pick[]>;
-  markets:Record<string,{total:number;screened:number;halted:number;missing:number;asof:string}>;
+  at:string;rule:string;asOf?:Record<string,string>;lists:Record<MasterStylePref,Pick[]>;
+  markets:Record<string,{total:number;screened:number;halted:number;missing:number;asof:string;noQuote?:number;noReport?:number;noPe?:number;nonPositive?:number}>;
   recent:{id:string;style:string;name:string;event:string;at:string;price:number;episode:string;reason:string}[];
 };
 const clock=(s:string)=>s.slice(5,16).replace('T',' ');
 const events:Record<string,string>={enter:'入选',change:'判断变化',exit:'退出'};
-async function quotes(rows:Pick[]){
+export async function quotes(rows:{id:string}[]){
   const map:Record<string,Quote>={};
   const symbols=rows.map(x=>x.id.split('.')[1].toLowerCase()+x.id.split('.')[0]);
   const res=await fetch('https://qt.gtimg.cn/q='+symbols.join(','),{referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(8000)});
@@ -59,7 +59,8 @@ export function Observation({style}:{style:MasterStylePref}){
   const age=Date.now()-Date.parse(snap.at);
   const data=rows.map(x=>{
     const q=live[x.id];
-    const use=q && q.stamp.slice(0,8)>=(x.date??'').replace(/-/g,'');
+    const minStamp=(snap.asOf?.[x.id.split('.')[1]]??snap.at).slice(0,19).replace(/\D/g,'');
+    const use=q && q.stamp.slice(0,8)>=(x.date??'').replace(/-/g,'') && (q.stamp>=minStamp || q.price===x.price);
     const price=use?q.price:x.price;
     const pe=x.pe!*price/x.price;
     const rank=price===x.price?x.rank:x.peGrid.filter(v=>v<pe).length/x.peGrid.length;
@@ -73,7 +74,9 @@ export function Observation({style}:{style:MasterStylePref}){
       <span className="muted-sm">{failed?'更新失败 · ':age>25*60000?'历史快照 · ':''}最近扫描 {clock(snap.at)} 北京时间</span></div>
     <p className="muted-sm">盘中约每 15 分钟扫描 · 候选报价约 45 秒刷新 · 价格变化按上次横向 PE 分布估算。研究样本仅供比较。</p>
     <details><summary>各市场覆盖与筛选规则</summary>
-      {counts.map(([k,v])=><p key={k}>{k} · 行情日 {v.asof||'未知'} · 通过数据检查 {v.screened} / {v.total} · 零成交 {v.halted} · 缺数或 PE 不适用 {v.missing}</p>)}
+      {counts.map(([k,v])=><p key={k}>{k} · 行情日 {v.asof||'未知'} · 通过数据检查 {v.screened} / {v.total} · 零成交 {v.halted}{v.noQuote==null?' · 缺数或 PE 不适用 '+v.missing:
+        ' · 行情缺失或过期 '+v.noQuote+' · 财报或 ROE 缺失 '+v.noReport+' · PE 缺失或为零 '+v.noPe+' · 负 PE '+v.nonPositive}
+        {snap.asOf?.[k]&&<> · 候选筛选于 {clock(snap.asOf[k])}</>}</p>)}
       <p>沪深北与深港通股票。A 股以同行正 PE 排序，同行不足 15 家时用 A 股样本，港股用港股通样本。仅保留经营有据、综合分至少 60 且无已识别风险的样本。A 股最多 8 家，每行业最多 2 家，港股最多 4 家。与单股五年估值分位口径不同。规则 {snap.rule}。</p>
     </details>
     <div className="obs-list">{data.map(({x,d,q,f})=><button type="button" key={x.id} aria-pressed={selected?.x.id===x.id} onClick={()=>setFocus(x.id)}>

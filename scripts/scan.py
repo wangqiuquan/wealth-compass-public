@@ -104,21 +104,34 @@ def collect(client, now):
     universe=set(rows)|set(missing)|set(hkids)
     count={}
     valid=[]
+    ineligible=[]
     for key in sorted(universe):
         market=key[-2:]
         item=rows.get(key)
-        stats=count.setdefault(market,dict(total=0,screened=0,halted=0,missing=0,asof=dates.get(market)))
+        stats=count.setdefault(market,dict(total=0,screened=0,halted=0,missing=0,noQuote=0,noReport=0,noPe=0,nonPositive=0,asof=dates.get(market)))
         stats["total"]+=1
+        reason=None
         if not item or not item["price"] or item.get("stamp",dates.get(market) or "")[:8]!=day.replace("-",""):
-            stats["missing"]+=1
-        elif not item["volume"]:
+            reason="noQuote"
+        elif item["volume"] is None:
+            reason="noQuote"
+        elif item["volume"]<=0:
             stats["halted"]+=1
-        elif key not in fin or fin[key]["roe"] is None or not item["pe"] or item["pe"]<=0:
+            continue
+        elif key not in fin or fin[key]["roe"] is None:
+            reason="noReport"
+        elif item["pe"] is None or item["pe"]==0:
+            reason="noPe"
+        elif item["pe"]<0:
+            reason="nonPositive"
+            ineligible.append({**item,**fin[key],"ineligible":True})
+        if reason:
             stats["missing"]+=1
+            stats[reason]+=1
         else:
             stats["screened"]+=1
             valid.append({**item,**fin[key]})
-    return dict(at=now.isoformat(timespec="seconds"),markets=count,rows=valid,anchors=anchors)
+    return dict(at=now.isoformat(timespec="seconds"),markets=count,rows=valid,anchors=anchors,ineligible=ineligible)
 
 
 if __name__=="__main__":

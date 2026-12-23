@@ -1,5 +1,6 @@
 import { Validation } from './Validation';
-import { Observation } from './Observation';
+import { useFeed } from '../services/live';
+import { Observation, quotes, type Quote } from './Observation';
 import React, { useMemo, useRef, useState } from 'react';
 import type { GlobalSnapshot, MasterStylePref, StockItem, StockStyle, WatchItem } from '../types';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor, toneColor } from '../format';
@@ -366,6 +367,36 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
     [stocks, selectedCode, filtered],
   );
 
+  const id=selected ? selected.code+'.'+selected.exch : '';
+  const [ticker,setTicker]=useState<(Quote & {id:string})|null>(null);
+  const [failedId,setFailedId]=useState('');
+  useFeed('company/'+id,5,!!id,async current=>{
+    if(!id)return;
+    try{
+      const q=(await quotes([{id}]))[id];
+      if(!current())return;
+      if(!q)throw Error();
+      setTicker(old=>old?.id===id && old.stamp>q.stamp ? old : {...q,id});
+      setFailedId('');
+    }catch{if(current())setFailedId(id);return false;}
+  },false);
+  const live=selected && ticker?.id===id && ticker.stamp.slice(0,8)>=selected.date.replace(/-/g,'')?ticker:null;
+  const initial=selected ? masterMap.get(selected.code) : undefined;
+  const currentReport=useMemo(()=>{
+    if(!selected || !live || !initial || selected.stale || selected.price<=0 || selected.price===live.price)return initial;
+    const multiple=live.price/selected.price;
+    const field=selected.pe_5y_pct!=null?'pe':'pb';
+    const value=field==='pe'?selected.pe_ttm:selected.pb_mrq;
+    const prior=field==='pe'?selected.pe_5y_pct:selected.pb_5y_pct;
+    const series=selected.val_series.map(v=>v[field]).filter((v):v is number=>v!=null && v>0);
+    if(value==null || value<=0 || prior==null || series.length<20)return initial;
+    // Only apply the change in the sampled distribution to the full-history percentile.
+    const count=(v:number)=>series.filter(x=>x<v).length;
+    const rank=Math.min(1,Math.max(0,prior+(count(value*multiple)-count(value))/series.length));
+    return evaluateCuratedStockMasters({...selected,price:live.price,
+      [field==='pe'?'pe_5y_pct':'pb_5y_pct']:rank},globalSnap,masterStyle);
+  },[selected,live,initial,globalSnap,masterStyle]);
+
   const onSelect = (code: string) => {
     setSelectedCode(code);
     if (window.innerWidth <= 900 && detailRef.current) {
@@ -536,9 +567,10 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                   </div>
                 </div>
                 <div className="sheet-price-col">
-                  <div className="sheet-price mono">{pxSymbol(selected)}{selected.price.toFixed(2)}</div>
-                  <div className={`mono sheet-chg ${chgClass(selected.change_1d)}`}>
-                    {fmtPct(selected.change_1d, 2, true)} · {selected.date}
+                  <div className="sheet-price mono">{pxSymbol(selected)}{(live?.price??selected.price).toFixed(2)}</div>
+                  <div className={`mono sheet-chg ${chgClass(live?.change??selected.change_1d)}`}>
+                    {fmtPct(live?.change??selected.change_1d, 2, true)} · {live?live.stamp.replace(/^(....)(..)(..)(..)(..)(..)$/, '$1-$2-$3 $4:$5:$6'):'快照 '+selected.date}
+                    {failedId===id?' · 更新失败':''}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                     {(selected.exch === 'SH' || selected.exch === 'SZ') && onOpenChart && (
@@ -580,14 +612,14 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                 </div>
               )}
 
-              {selected && masterMap.get(selected.code) && (() => {
-                const mr = masterMap.get(selected.code)!;
+              {selected && currentReport && (() => {
+                const mr = currentReport;
                 return (
                   <section className="sheet-section curated-masters-strip">
                     <div className="sheet-sec-head masters-head-row">
                       <div>
-                        <h3>投资大师初诊共识（{mr.compositeScore} 分）</h3>
-                        <span className="muted-sm">基于日频快照初诊；打开 K 线看盘可解锁 FCF/扣非/真实分红/趋势实时 6 大师全会诊</span>
+                        <h3>圆桌初诊 · {mr.compositeScore}</h3>
+                        <span className="muted-sm">{mr!==initial?'根据最新报价和历史样本估算分位变化，盈利和净资产暂按原值。':'基于 '+selected.date+' 档案。'}11 组方法推演，资料不足的视角不计分。</span>
                       </div>
                       <div className="style-switch-group">
                         {MASTER_STYLES.map((st) => (
@@ -623,7 +655,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
               {diag && (
                 <section className="sheet-section">
                   <div className="sheet-sec-head">
-                    <h3>四维白话体检</h3>
+                    <h3>四维白话体检 · {selected.date} 快照</h3>
                     <span className="muted-sm">仅供参考，不构成投资建议</span>
                   </div>
                   <div className="diag-ledger-4">
@@ -643,7 +675,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                     ))}
                   </div>
                   <p className="sheet-verdict">
-                    <strong>客观观察：</strong>{diag.action_hint}
+                    <strong>客观观察：</strong>{initial?.actionPlan}
                   </p>
                 </section>
               )}
