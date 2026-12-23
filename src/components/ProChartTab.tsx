@@ -1,3 +1,7 @@
+import { useDrawings } from './useDrawings'
+import { heikinAshi, registerProOverlays } from '../services/proOverlays'
+import { ProIndicators, readSettings, settingsKey, type Settings } from './ProIndicators'
+import type { OverlayMode, CandleType } from 'klinecharts'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   init,
@@ -147,6 +151,12 @@ const SUB_INDICATORS = ['VOL', 'MACD', 'RSI', 'KDJ', 'WR', 'OBV', 'CCI', 'DMI', 
 
 const DRAW_TOOLS: { key: string; label: string; title: string }[] = [
   { key: 'cursor', label: '指针', title: '浏览/十字光标' },
+  { key: 'longPosition', label: '多头', title: '多头仓位' },
+  { key: 'shortPosition', label: '空头', title: '空头仓位' },
+  { key: 'measure', label: '测量', title: '区间测量 · Shift + 拖拽' },
+  { key: 'noteText', label: '文字', title: '文字标注 · 双击编辑' },
+  { key: 'noteArrow', label: '箭头', title: '箭头标记 · 双击编辑' },
+  { key: 'priceAlert', label: '预警', title: '价格预警 · 点击设置，拖动调整' },
   { key: 'horizontalStraightLine', label: '横线', title: '水平支撑/压力线' },
   { key: 'horizontalRayLine', label: '横射', title: '水平射线' },
   { key: 'straightLine', label: '直线', title: '趋势直线' },
@@ -435,7 +445,20 @@ function ensureSmcIndicatorRegistered() {
    Individual Pro Chart Pane Component
    ========================================================================== */
 
+type Form = CandleType | 'ha'
+interface Workspace {
+  charts: React.MutableRefObject<Map<string, Chart>>
+  mode: OverlayMode
+  form: Form
+  axis: string
+  settings: Settings
+  indicator: string
+  selectIndicator: (name:string)=>void
+  deleteIndicator: ()=>boolean
+  notify: boolean
+}
 interface PaneProps {
+  workspace: Workspace;
   pane: PaneState;
   isActive: boolean;
   dark: boolean;
@@ -463,6 +486,7 @@ interface PaneProps {
 }
 
 function ProChartPane({
+  workspace,
   pane,
   isActive,
   dark,
@@ -488,6 +512,12 @@ function ProChartPane({
   onDrawToolUsed,
   onPersistDrawings,
 }: PaneProps) {
+  const {form,axis,charts,settings} = workspace
+  const ha = form==='ha'
+  const raw = useRef<KLineData[]>([])
+  const prevHa = useRef(ha)
+  const latestPane = useRef(pane)
+  latestPane.current = pane
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const smcRef = useRef<SmcOutput | null>(null);
@@ -529,6 +559,7 @@ function ProChartPane({
     const el = hostRef.current;
     if (!el) return;
     ensureSmcIndicatorRegistered();
+    registerProOverlays();
 
     const chart = init(el, {
       locale: 'zh-CN',
@@ -537,6 +568,7 @@ function ProChartPane({
     });
     if (!chart) return;
     chartRef.current = chart;
+    charts.current.set(pane.id,chart)
     defaultFormatDateRef.current = chart.getFormatter().formatDate;
 
     const ro = new ResizeObserver(() => {
@@ -545,12 +577,24 @@ function ProChartPane({
     ro.observe(el);
 
     return () => {
+      charts.current.delete(pane.id)
       ro.disconnect();
       dispose(el);
       chartRef.current = null;
       replayPushRef.current = null;
     };
   }, []);
+
+  const drawings = useDrawings({
+    ...workspace, chartRef, active:isActive, tool:activeDrawTool, clear:drawResetSignal, replay:replayActive,
+    secid:pane.target.secid, saved:savedDrawings, done:onDrawToolUsed, save:onPersistDrawings,
+    price:quote?.code===pane.target.code ? quote.price : undefined, name:quote?.name||pane.target.name
+  })
+  useEffect(()=>{
+    const chart=chartRef.current!
+    chart.setStyles({candle:{type:form==='ha'?'candle_solid':form}})
+    chart.overrideYAxis({paneId:'candle_pane',name:axis})
+  },[axis,form,dark,loading,replayActive])
 
   // Update date formatter when blind test mask toggles
   useEffect(() => {
@@ -577,6 +621,14 @@ function ProChartPane({
 
   // Load normal symbol / timeframe / fqt (or fullHistory) data into chart when NOT in replay mode
   const effectiveRefreshTick = pane.fullHistory ? 0 : refreshTick;
+  useEffect(()=>{
+    if (!pane.fullHistory || replayActive || !refreshTick) return
+    let live=true
+    fetchLiveQuote(pane.target.secid,pane.target.isEtf).then(q=>{
+      if(live){setQuote(q);onQuoteUpdate(pane.id,q)}
+    }).catch(()=>{})
+    return ()=>{live=false}
+  },[pane.fullHistory,pane.target.secid,refreshTick,replayActive])
   useEffect(() => {
     if (replayActive) return;
     const chart = chartRef.current;
@@ -624,6 +676,7 @@ function ProChartPane({
           turnover: b.amount,
         }));
 
+        raw.current=kdata
         const smcBars: SmcBar[] = kdata.map((d) => ({
           timestamp: d.timestamp,
           open: d.open,
@@ -638,7 +691,7 @@ function ProChartPane({
 
         chart.setDataLoader({
           getBars: ({ type, callback }) => {
-            if (type === 'init') callback(kdata, false);
+            if (type === 'init') callback(ha?heikinAshi(kdata):kdata, false);
             else callback([], false);
           },
         });
@@ -649,25 +702,10 @@ function ProChartPane({
         });
         chart.setPeriod(tfSpec.period);
 
-        // Restore saved drawings for this symbol cleanly
-        chart.removeOverlay();
-        for (const dr of savedDrawings) {
-          if (dr.name && Array.isArray(dr.points) && dr.points.length > 0) {
-            chart.createOverlay({
-              name: dr.name,
-              points: dr.points,
-              onDrawEnd: () => {
-                persistCurrentDrawings();
-              },
-              onPressedMoveEnd: () => {
-                persistCurrentDrawings();
-              },
-            });
-          }
-        }
+        drawings.restoreSaved()
 
         // Re-apply indicators
-        syncIndicators(chart, pane.mainInds, pane.subInds);
+        syncIndicators(chart, latestPane.current.mainInds, latestPane.current.subInds);
         pushSmcOverlay(chart);
         setLoading(false);
       })
@@ -677,27 +715,11 @@ function ProChartPane({
         setLoading(false);
       });
 
-    const persistCurrentDrawings = () => {
-      if (!chartRef.current) return;
-      const ovs = chartRef.current.getOverlays();
-      const serial: SavedDrawing[] = ovs
-        .map((ov) => ({
-          name: ov.name,
-          points: ov.points.map((pt) => ({
-            timestamp: pt.timestamp,
-            value: pt.value,
-            dataIndex: pt.dataIndex,
-          })),
-        }))
-        .filter((d) => d.points.length > 0);
-      onPersistDrawings(pane.target.secid, serial);
-    };
-
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.target.secid, pane.tf, pane.fqt, pane.fullHistory, fullRefreshKey, effectiveRefreshTick, replayActive]);
+  }, [pane.target.secid, pane.tf, pane.fqt, pane.fullHistory, fullRefreshKey, effectiveRefreshTick, replayActive, ha]);
 
   // Bar Replay effect: strictly zero future data via slice + subscribeBar smooth append
   useEffect(() => {
@@ -712,13 +734,15 @@ function ProChartPane({
     const prevIdx = prevReplayIdxRef.current;
     const prevReset = prevReplayResetRef.current;
     const needFullReload =
-      prevReset !== replayResetSeq ||
+      prevHa.current !== ha || prevReset !== replayResetSeq ||
       prevIdx < 0 ||
       safeIdx < prevIdx ||
       safeIdx - prevIdx > 25 ||
       !replayPushRef.current;
 
     const slice = replayData.slice(0, safeIdx + 1);
+    prevHa.current=ha
+    raw.current=slice
     const smcOut = computeSmc(slice, smcCfgRef.current);
     smcRef.current = smcOut;
     onSmcUpdate(pane.id, smcOut);
@@ -727,7 +751,7 @@ function ProChartPane({
       replayPushRef.current = null;
       chart.setDataLoader({
         getBars: ({ type, callback }) => {
-          if (type === 'init') callback(slice, false);
+          if (type === 'init') callback(ha?heikinAshi(slice):slice, false);
           else callback([], false);
         },
         subscribeBar: ({ callback }) => {
@@ -749,16 +773,16 @@ function ProChartPane({
       setLoading(false);
       setErr(null);
     } else if (safeIdx > prevIdx && replayPushRef.current) {
-      for (let i = prevIdx + 1; i <= safeIdx; i++) {
-        replayPushRef.current(replayData[i]);
-      }
+      const next = slice.slice(prevIdx+1)
+      const visible=chart.getDataList()
+      for (const bar of ha?heikinAshi(next,visible[visible.length-1]):next) replayPushRef.current(bar)
       pushSmcOverlay(chart);
     }
 
     prevReplayIdxRef.current = safeIdx;
     prevReplayResetRef.current = replayResetSeq;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [replayActive, replayData, replayIdx, replayResetSeq, replayBlindMask, pane.tf, pane.target.code, pane.target.isEtf, replayDecimals]);
+  }, [replayActive, replayData, replayIdx, replayResetSeq, replayBlindMask, pane.tf, pane.target.code, pane.target.isEtf, replayDecimals, ha]);
 
   // Sync main & sub indicators
   const syncIndicators = (chart: Chart, mainInds: string[], subInds: string[]) => {
@@ -790,13 +814,16 @@ function ProChartPane({
     if (!chart) return;
     syncIndicators(chart, pane.mainInds, pane.subInds);
     pushSmcOverlay(chart);
-  }, [pane.mainInds, pane.subInds, pushSmcOverlay]);
+    for (const name of [...pane.mainInds,...pane.subInds]) {
+      if(settings[name]) chart.overrideIndicator({name,...settings[name]})
+    }
+  }, [pane.mainInds, pane.subInds, pushSmcOverlay, settings, loading]);
 
   // Recompute SMC when config changes
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    const data = chart.getDataList();
+    const data = raw.current;
     if (data.length >= 15) {
       const smcOut = computeSmc(data, smcConfig);
       smcRef.current = smcOut;
@@ -804,39 +831,6 @@ function ProChartPane({
     }
     pushSmcOverlay(chart);
   }, [smcConfig, costPrice, pane.id, onSmcUpdate, pushSmcOverlay]);
-
-  // Activate drawing overlay on the focused pane
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || !isActive || !activeDrawTool || activeDrawTool === 'cursor') return;
-    const persist = () => {
-      if (!chartRef.current) return;
-      const serial: SavedDrawing[] = chartRef.current.getOverlays().map((ov) => ({
-        name: ov.name,
-        points: ov.points.map((pt) => ({ timestamp: pt.timestamp, value: pt.value, dataIndex: pt.dataIndex })),
-      }));
-      onPersistDrawings(pane.target.secid, serial);
-    };
-    chart.createOverlay({
-      name: activeDrawTool,
-      onDrawEnd: () => {
-        persist();
-        onDrawToolUsed();
-      },
-      onPressedMoveEnd: () => {
-        persist();
-      },
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDrawTool, isActive]);
-
-  // Clear drawings trigger
-  useEffect(() => {
-    if (drawResetSignal === 0 || !isActive || !chartRef.current) return;
-    chartRef.current.removeOverlay();
-    onPersistDrawings(pane.target.secid, []);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drawResetSignal]);
 
   const dec = (replayActive ? replayDecimals : undefined) ?? quote?.decimals ?? (pane.target.isEtf ? 3 : 2);
   const name = replayActive && replayBlindMask ? '神秘盲测标的' : quote?.name || pane.target.name;
@@ -846,7 +840,7 @@ function ProChartPane({
     <div className={`pro-pane ${isActive ? 'is-active' : ''}`} onMouseDown={onFocus}>
       <div className="pro-pane-head">
         <div className="pro-pane-title">
-          <strong>{name}</strong>
+          <strong>{name}</strong>{ha && <b title="平均 K 线 · 报价与模拟成交仍使用真实价格">HA</b>}
           <span className="mono muted-sm">{codeText}</span>
           {replayActive && replayBarInfo ? (
             <span className={`mono pro-pane-px ${chgClass(replayBarInfo.pct)}`}>
@@ -891,6 +885,7 @@ function ProChartPane({
       <div className="pro-canvas-box">
         {loading && <div className="pro-canvas-mask mono">{pane.fullHistory ? '正在拉取全量历史 K 线…' : '加载 K 线中…'}</div>}
         {err && !loading && <div className="pro-canvas-mask err">{err}</div>}
+        {drawings.toolbar}
         <div ref={hostRef} className="pro-canvas-host" />
       </div>
     </div>
@@ -921,16 +916,21 @@ export default function ProChartTab({
 }: Props) {
   const [layout, setLayout] = useState<LayoutMode>(1);
   const [panes, setPanes] = useState<PaneState[]>(() => {
+    let prefs: Pick<PaneState,'mainInds'|'subInds'>[]=[]
+    try {prefs=JSON.parse(localStorage.getItem('mingjing.pro.panes')??'[]')??[]}catch{}
     const first = initialTarget || watchlist[0] || DEFAULT_PANES_POOL[0];
     return [first, DEFAULT_PANES_POOL[1], DEFAULT_PANES_POOL[2], DEFAULT_PANES_POOL[3]].map((t, i) => ({
       id: `p${i}`,
       target: i === 0 ? first : (watchlist[i] || t),
       tf: '101',
       fqt: 1,
-      mainInds: ['MA'],
-      subInds: ['VOL', 'MACD'],
+      mainInds: prefs[i]?.mainInds?.filter(n=>MAIN_INDICATORS.includes(n))??['MA'],
+      subInds: prefs[i]?.subInds?.filter(n=>SUB_INDICATORS.includes(n))??['VOL','MACD'],
     }));
   });
+  useEffect(()=>{
+    try {localStorage.setItem('mingjing.pro.panes',JSON.stringify(panes.map(({mainInds,subInds})=>({mainInds,subInds}))))}catch{}
+  },[panes])
   const [activeId, setActiveId] = useState('p0');
   const [activeDrawTool, setActiveDrawTool] = useState('cursor');
   const [drawResetSignal, setDrawResetSignal] = useState(0);
@@ -938,6 +938,15 @@ export default function ProChartTab({
   const [fullRefreshKey, setFullRefreshKey] = useState(0);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const terminalRef=useRef<HTMLDivElement>(null)
+  const charts=useRef(new Map<string,Chart>())
+  const [form,setForm]=useState<Form>('candle_solid')
+  const [axis,setAxis]=useState('normal')
+  const [mode,setMode]=useState<OverlayMode>('normal')
+  const [settings,setSettings]=useState(readSettings)
+  const [indicator,selectIndicator]=useState('')
+  const [notify,setNotify]=useState(false)
+  const [pure,setPure]=useState(false)
   const [sideOpen, setSideOpen] = useState(true);
   const [sideTab, setSideTab] = useState<'smc' | 'masters' | 'watch'>('smc');
   const [smcMenuOpen, setSmcMenuOpen] = useState(false);
@@ -1313,7 +1322,7 @@ export default function ProChartTab({
       setReplayKdata(null);
       return;
     }
-    setLayout(1);
+    if(activeId==="p0")setLayout(1);
     setReplayOpen(true);
     setBlindActive(false);
     setBlindRevealed(false);
@@ -1457,10 +1466,39 @@ export default function ProChartTab({
     return () => window.clearInterval(t);
   }, [autoRefresh]);
 
+  useEffect(()=>{
+    const change=()=>setFullscreen(document.fullscreenElement===terminalRef.current)
+    document.addEventListener('fullscreenchange',change)
+    return ()=>document.removeEventListener('fullscreenchange',change)
+  },[])
+  useEffect(()=>{
+    if(!fullscreen){setPure(false);return}
+    const old=document.body.style.overflow
+    document.body.style.overflow='hidden'
+    return ()=>{document.body.style.overflow=old}
+  },[fullscreen])
+  useEffect(()=>{
+    const id=requestAnimationFrame(()=>charts.current.forEach(c=>c.resize()))
+    return ()=>cancelAnimationFrame(id)
+  },[fullscreen,pure,sideOpen,replayOpen,layout])
+  const toggleFullscreen=()=>{
+    if(fullscreen){
+      if(document.fullscreenElement) void document.exitFullscreen()
+      setFullscreen(false)
+    } else {
+      if(window.innerWidth<=1080)setSideOpen(false)
+      setFullscreen(true)
+      terminalRef.current?.requestFullscreen?.().catch(()=>setFullscreen(true))
+    }
+  }
+  useEffect(()=>{selectIndicator('')},[activeId])
+  useEffect(()=>{try{localStorage.setItem(settingsKey,JSON.stringify(settings))}catch{}},[settings])
   // Esc exits fullscreen / closes popovers
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if(document.fullscreenElement===terminalRef.current)void document.exitFullscreen()
+        setActiveDrawTool('cursor')
         setFullscreen(false);
         setSmcMenuOpen(false);
         setIndMenuOpen(false);
@@ -1543,10 +1581,18 @@ export default function ProChartTab({
     setBarsMetaMap((prev) => ({ ...prev, [paneId]: meta }));
   }, []);
 
+  const names=[...activePane.mainInds,...activePane.subInds]
+  const removeIndicator=(name:string)=>{
+    if(!names.includes(name))return false
+    if(MAIN_INDICATORS.includes(name))toggleMainInd(name)
+    else toggleSubInd(name)
+    selectIndicator('')
+    return true
+  }
   const isWatched = watchlist.some((w) => w.secid === activePane.target.secid);
 
   return (
-    <div className={`pro-terminal ${darkMode ? 'is-dark' : 'is-light'} ${fullscreen ? 'is-fullscreen' : ''}`}>
+    <div ref={terminalRef} className={`pro-terminal ${pure?"is-pure":""} ${darkMode ? 'is-dark' : 'is-light'} ${fullscreen ? 'is-fullscreen' : ''}`}>
       {/* Top Workspace Control Bar */}
       <header className="pro-topbar">
         <div className="pro-top-left">
@@ -1771,7 +1817,7 @@ export default function ProChartTab({
                   key={m}
                   type="button"
                   className={`pro-seg-btn mono ${layout === m ? 'active' : ''}`}
-                  onClick={() => setLayout(m)}
+                  onClick={() => {setLayout(m);if(!panes.slice(0,m).includes(activePane))setActiveId("p0")}}
                   title={`${m} 图分屏`}
                 >
                   {m === 1 ? '单图' : m === 2 ? '双图' : '四图'}
@@ -1836,15 +1882,41 @@ export default function ProChartTab({
           <button type="button" className="pro-btn" onClick={onToggleDark}>
             {darkMode ? '浅色' : '深色'}
           </button>
-          <button type="button" className="pro-btn" onClick={() => setSideOpen((v) => !v)}>
-            {sideOpen ? '隐侧栏' : '显侧栏'}
+          {fullscreen && <button className="pro-btn" onClick={()=>setPure(v=>!v)}>{pure?'恢复工具':'纯图模式'}</button>}
+          <button type="button" className="pro-btn" onClick={() => {setPure(false);setSideOpen(pure?true:!sideOpen)}}>
+            {sideOpen && !pure ? '隐侧栏' : '显侧栏'}
           </button>
-          <button type="button" className="pro-btn" onClick={() => setFullscreen((v) => !v)}>
+          <button type="button" className="pro-btn" onClick={toggleFullscreen}>
             {fullscreen ? '退出全屏' : '全屏'}
           </button>
         </div>
       </header>
 
+      <div className="pro-extras">
+        <select aria-label="坐标轴" value={axis} onChange={e=>setAxis(e.target.value)}>
+          <option value="normal">线性</option><option value="logarithm">对数 Log</option><option value="percentage">百分比 %</option>
+        </select>
+        <select aria-label="K线形态" value={form} onChange={e=>setForm(e.target.value as Form)}>
+          <option value="candle_solid">实心蜡烛</option><option value="candle_stroke">空心蜡烛</option>
+          <option value="ohlc">美国线 OHLC</option><option value="ha">平均 K 线 HA</option>
+        </select>
+        <button className="pro-btn" onClick={()=>{
+          const chart=charts.current.get(activeId)
+          if(!chart)return
+          const a=document.createElement('a')
+          a.href=chart.getConvertPictureUrl(true,'png',darkMode?'#0F1216':'#FAF8F4')
+          a.download=replayBlindMask?'盲测.png':[activePane.target.code,activeQuote?.name||activePane.target.name,activePane.tf,new Date().toISOString().slice(0,10)].join('_')+'.png'
+          a.click()
+        }}>导出 PNG</button>
+        {!replayOpen && 'Notification' in window && <button className="pro-btn" onClick={async()=>{
+          if(notify){setNotify(false);return}
+          const ok=await Notification.requestPermission()==='granted'
+          setNotify(ok)
+          if(!ok)onToast('未获通知权限，保留站内提醒')
+        }}>{notify?'关闭系统通知':'系统通知'}</button>}
+        <ProIndicators key={activeId} names={names} chart={charts.current.get(activeId)} settings={settings} update={setSettings}
+          selected={indicator} select={selectIndicator} remove={removeIndicator}/>
+      </div>
       {/* Immersive Bar Replay & Blind-Test Training Control Strip */}
       {replayOpen && (
         <section className="pro-replay-bar" aria-label="K线回放与盲测控制条">
@@ -2103,9 +2175,12 @@ export default function ProChartTab({
       )}
 
       {/* Main Pro Body: Left Drawing Rail + Center Chart Grid + Right SMC/Watchlist Panel */}
-      <div className={`pro-body ${sideOpen ? 'with-side' : ''}`}>
+      <div className={`pro-body ${sideOpen && !pure ? 'with-side' : ''}`}>
         {/* Left Drawing Toolbar */}
         <aside className="pro-draw-rail" aria-label="画线工具栏">
+          <button className={`draw-btn ${mode!=='normal'?'active':''}`} title="磁铁吸附 · 关 / 弱 / 强" onClick={()=>setMode(mode==='normal'?'weak_magnet':mode==='weak_magnet'?'strong_magnet':'normal')}>
+            {mode==='normal'?'磁关':mode==='weak_magnet'?'弱磁':'强磁'}
+          </button>
           {DRAW_TOOLS.map((t) => (
             <button
               key={t.key}
@@ -2135,6 +2210,7 @@ export default function ProChartTab({
           {visiblePanes.map((p) => (
             <ProChartPane
               key={p.id}
+              workspace={{charts,form,axis,mode,settings,indicator,selectIndicator,deleteIndicator:()=>removeIndicator(indicator),notify}}
               pane={p}
               isActive={p.id === activeId}
               dark={darkMode}
@@ -2176,7 +2252,7 @@ export default function ProChartTab({
         </div>
 
         {/* Right Panel: SMC Plain Interpretation + Watchlist */}
-        {sideOpen && (
+        {sideOpen && !pure && (
           <aside className="pro-side-panel">
             <div className="pro-side-tabs">
               <button type="button" className={sideTab === 'smc' ? 'active' : ''} onClick={() => setSideTab('smc')}>

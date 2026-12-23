@@ -75,3 +75,10 @@
    - 核对父目录 `git status -s` 严格仅为 `?? apps/`。
    - 等待约 55 秒后检查 `https://wangqiuquan.github.io/wealth-compass-public/` 及新生成的 JS/CSS/JSON 均返回 HTTP `200` 且 `index.html` 引用新哈希。
    - 如遇到线上问题需要快速回退，可直接基于 `v2.0-stable` 标签恢复。
+
+## 6. 专业看盘扩展（2026-12）
+
+- 保持 React + KLineChart v10。调研了 Apache-2.0 的 [官方 Pro](https://github.com/klinecharts/pro)、[SiMahfud](https://github.com/SiMahfud/klinechartpro)、[extension](https://github.com/klinecharts/extension) 和 [v10 文档](https://github.com/klinecharts/KLineChart/tree/main/docs/api)。参考交互和 API，未引入外部 UI 或复制其源码。
+- `src/services/proOverlays.ts` 注册多空仓位、区间尺、矩形、文字、箭头和预警。仓位四点依次为入场、目标、止损、右边界。风险试算取账户购买力与最大风险约束中较小值，按 100 股取整，不含费用和滑点。
+- `src/components/useDrawings.tsx` 统一处理创建、恢复、选中、样式、锁定、Delete / Backspace、撤销重做、Shift 拖动、预警。旧版 `proDrawings` 仍可读取。预警仅在打开该标的或刷新行情时检查，系统通知按需授权。回放不写入实盘画线。
+- `src/components/ProIndicators.tsx` 管理指标芯片与参数，参数和窗格列表分别保存至 `mingjing.pro.indicators.v1`、`mingjing.pro.panes`。ProChartTab 管理原生全屏与视口回退、纯图、坐标、PNG 和 HA。HA 仅转换显示数据，SMC 和模拟成交用原始可见切片，禁止预先计算未来值。

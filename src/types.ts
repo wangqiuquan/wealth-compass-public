@@ -342,6 +342,10 @@ export interface WatchItem {
 }
 
 export interface SavedDrawing {
+  id?: string;
+  lock?: boolean;
+  styles?: import('klinecharts').OverlayCreate['styles'];
+  extendData?: { text?: string; direction?: 'up' | 'down' };
   name: string;
   points: { timestamp?: number; value?: number; dataIndex?: number }[];
 }
