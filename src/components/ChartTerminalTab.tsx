@@ -1337,7 +1337,7 @@ export function ChartTerminalTab({
               {curatedMatch && (
                 <>
                   <span className="sep">/</span>
-                  <span>明镜 50 家精选档案</span>
+                  <span>明镜 150 家精选档案</span>
                 </>
               )}
             </div>

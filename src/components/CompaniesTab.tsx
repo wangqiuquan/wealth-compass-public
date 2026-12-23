@@ -1,3 +1,4 @@
+import { Observation } from './Observation';
 import React, { useMemo, useRef, useState } from 'react';
 import type { GlobalSnapshot, MasterStylePref, StockItem, StockStyle, WatchItem } from '../types';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor, toneColor } from '../format';
@@ -106,7 +107,7 @@ function mcapText(st: StockItem): string {
 
 function valuationPctOf(st: StockItem): number | null {
   if (st.pe_5y_pct !== null && st.pe_5y_pct !== undefined) return st.pe_5y_pct;
-  if (st.price_5y_pct !== null && st.price_5y_pct !== undefined) return st.price_5y_pct;
+  if (st.pb_5y_pct != null) return st.pb_5y_pct;
   return null;
 }
 
@@ -360,7 +361,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
   }, [stocks, styleFilter, sector, tagFilter, query, sortKey, favStocks]);
 
   const selected = useMemo(
-    () => stocks.find((s) => s.code === selectedCode) ?? filtered[0] ?? null,
+    () => filtered.find((s) => s.code === selectedCode) ?? filtered[0] ?? null,
     [stocks, selectedCode, filtered],
   );
 
@@ -383,7 +384,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
             <span className="eyebrow accent-ink">EQUITY RESEARCH · {stocks.length} 家企业档案</span>
             <h1 className="page-title">公司与价值</h1>
             <p className="page-deck">
-              稳健蓝筹 {counts.blue_chip} / 核心白马 {counts.white_horse} / A股硬科技 {counts.hard_tech} / 港股独角兽 {counts.hk_unicorn}。每家附护城河、四维白话体检、5 年估值通道与 8 期财报。
+              稳健蓝筹 {counts.blue_chip} / 核心白马 {counts.white_horse} / A股硬科技 {counts.hard_tech} / 港股独角兽 {counts.hk_unicorn}。按行业阅读基本面、估值通道与财报，缺失项目单独标注。
             </p>
           </div>
           <button
@@ -399,6 +400,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
         </div>
       </section>
 
+      <Observation style={masterStyle} />
       {/* Filter Ledger */}
       <section className="filter-ledger">
         <div className="filter-bar-clean">
@@ -493,7 +495,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                     <span>{STYLE_LABELS[st.style].short}</span>
                     <span className={chgClass(st.change_1d)}>{fmtPct(st.change_1d, 2, true)}</span>
                     <span style={{ color: tempColor(pDisp) }}>
-                      {st.pe_5y_pct !== null ? 'PE位' : '价位'}{pDisp !== null ? `${pDisp.toFixed(0)}%` : '—'}
+                      {st.pe_5y_pct !== null ? 'PE位' : 'PB位'}{pDisp !== null ? `${pDisp.toFixed(0)}%` : '—'}
                     </span>
                     <span>ROE {fmtPct(st.ann_roe, 0)}</span>
                     <span className={chgClass(latestFin?.profit_yoy)}>利{fmtPct(latestFin?.profit_yoy, 0, true)}</span>
@@ -524,7 +526,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                     <span className="sep">/</span>
                     <span className="mono">{selected.exch}.{selected.code}</span>
                   </div>
-                  <h2 className="sheet-title">{selected.name}</h2>
+                  <h2 className="sheet-title">{selected.name}{selected.stale?' · 沿用旧档案':''}</h2>
                   <div className="sheet-tags">
                     {selected.tags.map((tg) => (
                       <span key={tg} className="plain-tag">{tg}</span>

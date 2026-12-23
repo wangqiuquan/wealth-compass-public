@@ -4,7 +4,7 @@ on:
   push:
     branches: ["main"]
   workflow_run:
-    workflows: ["Daily Wealth Compass Update"]
+    workflows: ["Daily Wealth Compass Update", "Market Research Scan"]
     types: [completed]
   workflow_dispatch:
 

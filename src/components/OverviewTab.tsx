@@ -662,7 +662,7 @@ export function OverviewTab({
         <button type="button" className="index-col" onClick={() => onJump('stocks')}>
           <span className="index-num mono">01</span>
           <h3>公司与价值库</h3>
-          <p>50 家 A 股蓝筹、白马、硬科技与港股独角兽：四维大白话体检、5 年估值通道与 8 期财报。</p>
+          <p>150 家 A 股蓝筹、白马、硬科技与港股独角兽：四维大白话体检、5 年估值通道与 8 期财报。</p>
           <span className="link-arrow">查看公司库 →</span>
         </button>
         <button type="button" className="index-col" onClick={() => onJump('books')}>

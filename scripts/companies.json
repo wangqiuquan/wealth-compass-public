@@ -1,0 +1,702 @@
+[
+ {
+  "exch": "SH",
+  "code": "601939",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "建设银行"
+ },
+ {
+  "exch": "SH",
+  "code": "601988",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "中国银行"
+ },
+ {
+  "exch": "SH",
+  "code": "601288",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "农业银行"
+ },
+ {
+  "exch": "SH",
+  "code": "601328",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "交通银行"
+ },
+ {
+  "exch": "SH",
+  "code": "600000",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "浦发银行"
+ },
+ {
+  "exch": "SH",
+  "code": "600016",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "民生银行"
+ },
+ {
+  "exch": "SZ",
+  "code": "000001",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "平安银行"
+ },
+ {
+  "exch": "SZ",
+  "code": "002142",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "宁波银行"
+ },
+ {
+  "exch": "SH",
+  "code": "601601",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "中国太保"
+ },
+ {
+  "exch": "SH",
+  "code": "601628",
+  "style": "blue_chip",
+  "sector": "金融服务",
+  "name": "中国人寿"
+ },
+ {
+  "exch": "SH",
+  "code": "600025",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "华能水电"
+ },
+ {
+  "exch": "SH",
+  "code": "600886",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "国投电力"
+ },
+ {
+  "exch": "SH",
+  "code": "600795",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "国电电力"
+ },
+ {
+  "exch": "SH",
+  "code": "600011",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "华能国际"
+ },
+ {
+  "exch": "SH",
+  "code": "600027",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "华电国际"
+ },
+ {
+  "exch": "SH",
+  "code": "601985",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "中国核电"
+ },
+ {
+  "exch": "SZ",
+  "code": "003816",
+  "style": "blue_chip",
+  "sector": "电力与公用事业",
+  "name": "中国广核"
+ },
+ {
+  "exch": "SH",
+  "code": "600009",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "上海机场"
+ },
+ {
+  "exch": "SH",
+  "code": "600018",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "上港集团"
+ },
+ {
+  "exch": "SH",
+  "code": "601021",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "春秋航空"
+ },
+ {
+  "exch": "SH",
+  "code": "601857",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "中国石油"
+ },
+ {
+  "exch": "SH",
+  "code": "600028",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "中国石化"
+ },
+ {
+  "exch": "SH",
+  "code": "601898",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "中煤能源"
+ },
+ {
+  "exch": "SH",
+  "code": "600188",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "兖矿能源"
+ },
+ {
+  "exch": "SH",
+  "code": "600019",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "宝钢股份"
+ },
+ {
+  "exch": "SH",
+  "code": "600585",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "海螺水泥"
+ },
+ {
+  "exch": "SH",
+  "code": "600089",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "特变电工"
+ },
+ {
+  "exch": "SH",
+  "code": "603993",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "洛阳钼业"
+ },
+ {
+  "exch": "SH",
+  "code": "600111",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "北方稀土"
+ },
+ {
+  "exch": "SH",
+  "code": "600547",
+  "style": "blue_chip",
+  "sector": "能源与资源",
+  "name": "山东黄金"
+ },
+ {
+  "exch": "SH",
+  "code": "601668",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "中国建筑"
+ },
+ {
+  "exch": "SH",
+  "code": "601390",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "中国中铁"
+ },
+ {
+  "exch": "SH",
+  "code": "601186",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "中国铁建"
+ },
+ {
+  "exch": "SH",
+  "code": "601800",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "中国交建"
+ },
+ {
+  "exch": "SH",
+  "code": "601766",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "中国中车"
+ },
+ {
+  "exch": "SH",
+  "code": "600150",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "中国船舶"
+ },
+ {
+  "exch": "SZ",
+  "code": "002352",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "顺丰控股"
+ },
+ {
+  "exch": "SH",
+  "code": "600233",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "圆通速递"
+ },
+ {
+  "exch": "SH",
+  "code": "601816",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "京沪高铁"
+ },
+ {
+  "exch": "SH",
+  "code": "600029",
+  "style": "blue_chip",
+  "sector": "基建与物流",
+  "name": "南方航空"
+ },
+ {
+  "exch": "SZ",
+  "code": "000568",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "泸州老窖"
+ },
+ {
+  "exch": "SH",
+  "code": "600809",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "山西汾酒"
+ },
+ {
+  "exch": "SZ",
+  "code": "002304",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "洋河股份"
+ },
+ {
+  "exch": "SH",
+  "code": "600600",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "青岛啤酒"
+ },
+ {
+  "exch": "SZ",
+  "code": "000596",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "古井贡酒"
+ },
+ {
+  "exch": "SH",
+  "code": "603369",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "今世缘"
+ },
+ {
+  "exch": "SZ",
+  "code": "000895",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "双汇发展"
+ },
+ {
+  "exch": "SZ",
+  "code": "002714",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "牧原股份"
+ },
+ {
+  "exch": "SZ",
+  "code": "002311",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "海大集团"
+ },
+ {
+  "exch": "SH",
+  "code": "600298",
+  "style": "white_horse",
+  "sector": "消费与零售",
+  "name": "安琪酵母"
+ },
+ {
+  "exch": "SZ",
+  "code": "000538",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "云南白药"
+ },
+ {
+  "exch": "SZ",
+  "code": "000963",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "华东医药"
+ },
+ {
+  "exch": "SZ",
+  "code": "300015",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "爱尔眼科"
+ },
+ {
+  "exch": "SZ",
+  "code": "300122",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "智飞生物"
+ },
+ {
+  "exch": "SZ",
+  "code": "002007",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "华兰生物"
+ },
+ {
+  "exch": "SH",
+  "code": "600196",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "复星医药"
+ },
+ {
+  "exch": "SH",
+  "code": "600085",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "同仁堂"
+ },
+ {
+  "exch": "SH",
+  "code": "600763",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "通策医疗"
+ },
+ {
+  "exch": "SH",
+  "code": "688235",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "百济神州"
+ },
+ {
+  "exch": "SZ",
+  "code": "300347",
+  "style": "white_horse",
+  "sector": "医药健康",
+  "name": "泰格医药"
+ },
+ {
+  "exch": "SH",
+  "code": "600031",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "三一重工"
+ },
+ {
+  "exch": "SZ",
+  "code": "000338",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "潍柴动力"
+ },
+ {
+  "exch": "SZ",
+  "code": "000425",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "徐工机械"
+ },
+ {
+  "exch": "SH",
+  "code": "600066",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "宇通客车"
+ },
+ {
+  "exch": "SH",
+  "code": "601633",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "长城汽车"
+ },
+ {
+  "exch": "SH",
+  "code": "601127",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "赛力斯"
+ },
+ {
+  "exch": "SH",
+  "code": "600104",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "上汽集团"
+ },
+ {
+  "exch": "SZ",
+  "code": "000625",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "长安汽车"
+ },
+ {
+  "exch": "SH",
+  "code": "601100",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "恒立液压"
+ },
+ {
+  "exch": "SZ",
+  "code": "002920",
+  "style": "white_horse",
+  "sector": "制造与汽车",
+  "name": "德赛西威"
+ },
+ {
+  "exch": "SH",
+  "code": "603986",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "兆易创新"
+ },
+ {
+  "exch": "SH",
+  "code": "603501",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "豪威集团"
+ },
+ {
+  "exch": "SH",
+  "code": "688008",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "澜起科技"
+ },
+ {
+  "exch": "SH",
+  "code": "688126",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "沪硅产业"
+ },
+ {
+  "exch": "SH",
+  "code": "688256",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "寒武纪"
+ },
+ {
+  "exch": "SZ",
+  "code": "002049",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "紫光国微"
+ },
+ {
+  "exch": "SH",
+  "code": "600584",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "长电科技"
+ },
+ {
+  "exch": "SZ",
+  "code": "002230",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "科大讯飞"
+ },
+ {
+  "exch": "SZ",
+  "code": "300502",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "新易盛"
+ },
+ {
+  "exch": "SZ",
+  "code": "300394",
+  "style": "hard_tech",
+  "sector": "半导体与电子",
+  "name": "天孚通信"
+ },
+ {
+  "exch": "SZ",
+  "code": "000063",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "中兴通讯"
+ },
+ {
+  "exch": "SH",
+  "code": "600050",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "中国联通"
+ },
+ {
+  "exch": "SH",
+  "code": "600570",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "恒生电子"
+ },
+ {
+  "exch": "SZ",
+  "code": "300033",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "同花顺"
+ },
+ {
+  "exch": "SZ",
+  "code": "300059",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "东方财富"
+ },
+ {
+  "exch": "SZ",
+  "code": "002410",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "广联达"
+ },
+ {
+  "exch": "SH",
+  "code": "603019",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "中科曙光"
+ },
+ {
+  "exch": "SH",
+  "code": "688036",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "传音控股"
+ },
+ {
+  "exch": "SH",
+  "code": "688099",
+  "style": "hard_tech",
+  "sector": "数字技术",
+  "name": "晶晨股份"
+ },
+ {
+  "exch": "SH",
+  "code": "601012",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "隆基绿能"
+ },
+ {
+  "exch": "SH",
+  "code": "600438",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "通威股份"
+ },
+ {
+  "exch": "SZ",
+  "code": "002129",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "TCL中环"
+ },
+ {
+  "exch": "SZ",
+  "code": "002459",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "晶澳科技"
+ },
+ {
+  "exch": "SH",
+  "code": "688599",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "天合光能"
+ },
+ {
+  "exch": "SZ",
+  "code": "300014",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "亿纬锂能"
+ },
+ {
+  "exch": "SZ",
+  "code": "002812",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "恩捷股份"
+ },
+ {
+  "exch": "SZ",
+  "code": "002709",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "天赐材料"
+ },
+ {
+  "exch": "SH",
+  "code": "600406",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "国电南瑞"
+ },
+ {
+  "exch": "SZ",
+  "code": "300450",
+  "style": "hard_tech",
+  "sector": "新能源与材料",
+  "name": "先导智能"
+ },
+ {
+  "exch": "SZ",
+  "code": "002027",
+  "name": "分众传媒",
+  "style": "white_horse",
+  "sector": "传媒服务"
+ }
+]

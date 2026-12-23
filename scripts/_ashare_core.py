@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import time
 from datetime import UTC, datetime, timedelta, timezone
@@ -1235,6 +1236,14 @@ def write_snapshot_atomic(snapshot: dict[str, Any], target_path: Path = OUTPUT_P
     tmp.replace(target_path)
 
 
+# Additional industry samples. Preserve identifiers and order of the original list.
+EXTRA = json.loads(Path(__file__).with_name("companies.json").read_text(encoding="utf-8"))
+for spec in EXTRA:
+    spec["one_liner"] = f"{spec['sector']}行业样本，结合近八期财报观察资本回报与盈利稳定性。"
+STOCK_POOL.extend(EXTRA)
+assert len({(s['exch'],s['code']) for s in STOCK_POOL}) == 150
+
+
 def build_snapshot() -> dict[str, Any]:
     now_bj = datetime.now(UTC).astimezone(BEIJING_TZ)
     start_5y = (now_bj - timedelta(days=365 * 5 + 30)).strftime("%Y-%m-%d")
@@ -1320,14 +1329,14 @@ def build_snapshot() -> dict[str, Any]:
         # 5. Thermometer
         thermometer = compute_thermometer(indices=indices, erp=erp, breadth=breadth, margin=margin)
 
-        # 6. 50 curated companies: A-share (42) + HK unicorns (8)
+        # 6. 150 curated companies: A-share (142) + HK unicorns (8)
         a_pool = [s for s in STOCK_POOL if s["exch"] in {"SH", "SZ"}]
         hk_pool = [s for s in STOCK_POOL if s["exch"] == "HK"]
-        tc_quotes = fetch_tencent_quotes(client, a_pool)
+        tc_quotes = {k:v for i in range(0,len(a_pool),35) for k,v in fetch_tencent_quotes(client, a_pool[i:i+35]).items()}
         hk_quotes = fetch_hk_tencent_quotes(client, hk_pool)
         stocks: list[dict[str, Any]] = []
         stock_errors: list[str] = []
-        for spec in a_pool:
+        def read_stock(spec):
             code = spec["code"]
             try:
                 rv = _http_get(
@@ -1357,6 +1366,10 @@ def build_snapshot() -> dict[str, Any]:
                 print(f"[WARN] A-share stock failed {code} ({spec['name']}): {exc}", file=sys.stderr)
                 stock_errors.append(code)
 
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(read_stock, a_pool))
+        positions = {s["code"]:i for i,s in enumerate(a_pool)}
+        stocks.sort(key=lambda s:positions[s["code"]])
         for spec in hk_pool:
             code = spec["code"]
             try:

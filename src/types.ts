@@ -205,6 +205,7 @@ export interface PlainDiagnosis {
 }
 
 export interface StockItem {
+  stale?: boolean;
   code: string;
   exch: string;
   currency?: 'CNY' | 'HKD';

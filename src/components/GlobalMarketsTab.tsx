@@ -634,7 +634,7 @@ export function GlobalMarketsTab({ globalSnap, onJump }: Props) {
           </div>
         </div>
         <button type="button" className="btn-soft" onClick={() => onJump('stocks')}>
-          查看 50 家公司档案 →
+          查看 150 家公司档案 →
         </button>
       </section>
 

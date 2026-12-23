@@ -1,0 +1,42 @@
+name: Market Research Scan
+on:
+  workflow_dispatch:
+  schedule:
+    # Shanghai and HK time, with a late check after the daily fundamentals update.
+    - cron: '32,47 1 * * 1-5'
+    - cron: '2,17,32,47 2,3,5,6,7 * * 1-5'
+    - cron: '2,17 8 * * 1-5'
+    - cron: '12 10 * * 1-5'
+permissions:
+  contents: write
+concurrency:
+  group: research-scan
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: pip install httpx openpyxl
+      - run: npm ci
+      - run: python scripts/scan.py
+      - run: node scripts/observe.mjs
+      - name: Publish dated observations
+        run: |
+          git add public/data/research
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'data: record research observation'
+          git pull --rebase origin main
+          git push origin HEAD:main

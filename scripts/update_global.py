@@ -234,11 +234,18 @@ def write_global_snapshot_atomic(snapshot: dict[str, Any], target_path: Path = O
     ga = len(snapshot.get("global_assets") or [])
     idx = len(snapshot.get("indices") or [])
     stk = len(snapshot.get("stocks") or [])
-    if ga < 8 or idx < 15 or stk < 38:
+    if ga < 8 or idx < 15 or stk < 140 or sum(s.get("exch")=="HK" for s in snapshot["stocks"]) < 7:
         raise RuntimeError(f"Refusing to write degraded global snapshot: assets={ga}, indices={idx}, stocks={stk}")
     if target_path.exists():
         try:
             old = json.loads(target_path.read_text(encoding="utf-8"))
+            fresh = {(s["exch"],s["code"]) for s in snapshot["stocks"]}
+            target = {(s["exch"],s["code"]) for s in core.STOCK_POOL}
+            for row in old.get("stocks", []):
+                key = (row["exch"],row["code"])
+                if key in target - fresh:
+                    snapshot["stocks"].append({**row,"stale":True})
+            snapshot["meta"]["stock_count"] = len(snapshot["stocks"])
             old_dt = str((old.get("meta") or {}).get("latest_date") or "")
             new_dt = str((snapshot.get("meta") or {}).get("latest_date") or "")
             if old_dt and new_dt and new_dt < old_dt:

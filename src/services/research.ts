@@ -1,6 +1,6 @@
 import type { MasterStylePref } from '../types';
 
-export const RULE = 'evidence-1';
+export const RULE = 'evidence-1.1';
 export const styles = ['balanced','value','growth','momentum'] as const;
 const weights = {
   balanced:[24,17,23,15,11,10], value:[25,8,32,22,4,9],
@@ -24,7 +24,7 @@ export function evaluateFacts(f:Facts, style:MasterStylePref='balanced'){
   const financial=f.financial ?? /银行|保险|证券|金融/.test(f.sector||'');
   const rank=valid(f.rank)&&f.rank>=0&&f.rank<=1?f.rank:null;
   const quality=f.etf?null:valid(f.roe)?cap(f.roe*400):null;
-  const growth=f.etf?null:mean(...[f.sales,f.profit].map(x=>valid(x)?50+x*140:null));
+  const growth=f.etf?null:mean(...[f.sales,f.profit].map(x=>valid(x)?cap(50+x*140):null));
   const valuation=rank===null?null:cap(100*(1-rank));
   const safety=f.etf?(valid(f.premium)?cap(100-Math.abs(f.premium)*3000):null):financial?null:
     mean(valid(f.debt)?115-100*f.debt:null,valid(f.cash)?60*f.cash:null);
@@ -40,6 +40,9 @@ export function evaluateFacts(f:Facts, style:MasterStylePref='balanced'){
   const total=available.reduce((s,x)=>s+x.weight,0);
   const score=enough?cap(available.reduce((s,x)=>s+x.weight*x.score!,0)/total):null;
   const risks=[
+    valid(f.profit)&&f.profit>2?'利润增速异常，核实低基数及非经常收益':null,
+    valid(f.sales)&&f.sales<0?'收入同比下降':null,
+    valid(f.roe)&&f.roe>0.6?'年化回报异常，核对杠杆和净资产基数':null,
     valid(f.profit)&&f.profit<0?'利润同比收缩':null,
     !financial&&valid(f.cash)&&f.cash<0.7?'经营现金流对利润的支持偏弱':null,
     !financial&&valid(f.debt)&&f.debt>0.7?'负债占比高，需核对偿付能力':null,

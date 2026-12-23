@@ -241,7 +241,7 @@ function RiskQuiz({ globalSnap, onJump }: { globalSnap: GlobalSnapshot; onJump: 
         </p>
         <div className="inline-actions">
           <button type="button" className="link-arrow" onClick={() => onJump('markets')}>查看指数估值表 →</button>
-          <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>查看 50 家公司 →</button>
+          <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>查看 150 家公司 →</button>
         </div>
       </div>
     </div>

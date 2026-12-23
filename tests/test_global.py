@@ -68,9 +68,13 @@ def test_global_fail_closed_guard(tmp_path: Path) -> None:
         "meta": {"latest_date": "2026-12-21"},
         "global_assets": [{"id": str(i)} for i in range(12)],
         "indices": [{"dj": str(i)} for i in range(20)],
-        "stocks": [{"code": str(i)} for i in range(45)],
+        "stocks": [{"code": str(i), "exch":"HK" if i<8 else "SH"} for i in range(150)],
     }
     write_global_snapshot_atomic(good, target)
+    with pytest.raises(RuntimeError, match="degraded"):
+        write_global_snapshot_atomic({**good,"stocks":good["stocks"][:50]},target)
+    with pytest.raises(RuntimeError, match="degraded"):
+        write_global_snapshot_atomic({**good,"stocks":good["stocks"][8:]},target)
     with pytest.raises(RuntimeError, match="degraded"):
         write_global_snapshot_atomic({"meta": {"latest_date": "2026-12-22"}, "global_assets": [], "indices": [], "stocks": []}, target)
     with pytest.raises(RuntimeError, match="regress"):

@@ -101,6 +101,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           DATE_STR=$(python -c "import json; print(json.load(open('public/data/global-snapshot.json'))['meta']['latest_date'])")
           git commit -m "data: update wealth compass snapshots (${DATE_STR})"
+          git pull --rebase origin main
           git push origin HEAD:main
 
       - name: Report partial update
