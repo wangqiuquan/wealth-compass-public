@@ -49,6 +49,7 @@ import {
 } from '../services/eastmoney';
 import {
   buildEtfMetrics,
+  buildFinancialOneLiner,
   buildLiveStockAnalysis,
   buildTechnicalDiagnosis,
   calcBOLL,
@@ -1152,6 +1153,21 @@ export function ChartTerminalTab({
         : null,
     [quote, target.isEtf, liveStockAnalysis, financials, cashflow, dividends, globalSnap?.treasury?.cn10y, curatedMatch?.sector],
   );
+  const finOneLiner = useMemo(
+    () =>
+      !target.isEtf && financials.length
+        ? buildFinancialOneLiner({
+            financials,
+            annRoe: liveStockAnalysis?.annRoe,
+            ncoToProfit: deepHealth?.ncoToProfit,
+            deductRatio: deepHealth?.deductRatio,
+            isFinancial: deepHealth?.isFinancial,
+            dangerCount: deepHealth?.dangerCount,
+            ttmDivYield: deepHealth?.ttmDivYield,
+          })
+        : null,
+    [target.isEtf, financials, liveStockAnalysis?.annRoe, deepHealth],
+  );
   const masterReport = useMemo(() => {
     if (!quote || !globalSnap) return null;
     if (target.isEtf && etfMetrics) {
@@ -1817,6 +1833,26 @@ export function ChartTerminalTab({
               <div className="sheet-thesis">
                 {curatedMatch.one_liner && <p><strong>一句话看懂：</strong>{curatedMatch.one_liner}</p>}
                 {curatedMatch.moat && <p><strong>核心护城河：</strong>{curatedMatch.moat}</p>}
+              </div>
+            )}
+
+            {/* Plain-Chinese One-Sentence Financial Report Summary */}
+            {finOneLiner && (
+              <div className={`fin-oneliner-box tone-${finOneLiner.tone}`}>
+                <div className="fin-oneliner-head">
+                  <div className="fin-oneliner-title">
+                    <span className="fin-oneliner-badge">一句话看懂财报</span>
+                    <span className="mono muted-sm">{finOneLiner.periodLabel}</span>
+                  </div>
+                  {finOneLiner.tags.length > 0 && (
+                    <div className="fin-oneliner-tags">
+                      {finOneLiner.tags.map((tg) => (
+                        <span key={tg.text} className={`fin-tag tone-${tg.tone}`}>{tg.text}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <p className="fin-oneliner-text">{finOneLiner.sentence}</p>
               </div>
             )}
 

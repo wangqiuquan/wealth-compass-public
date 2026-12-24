@@ -5,6 +5,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import type { GlobalSnapshot, MasterStylePref, StockItem, StockStyle, WatchItem } from '../types';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor, toneColor } from '../format';
 import { MASTER_STYLES, evaluateCuratedStockMasters, type MasterReport } from '../services/masters';
+import { buildFinancialOneLiner } from '../services/analysis';
 
 interface Props {
   globalSnap: GlobalSnapshot;
@@ -642,6 +643,33 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                 </div>
               )}
 
+              {(() => {
+                const fl = buildFinancialOneLiner({
+                  financials: selected.financials,
+                  annRoe: selected.ann_roe,
+                  isFinancial: /银行|保险|证券|金融/.test(selected.sector || ''),
+                });
+                if (!fl) return null;
+                return (
+                  <div className={`fin-oneliner-box tone-${fl.tone}`}>
+                    <div className="fin-oneliner-head">
+                      <div className="fin-oneliner-title">
+                        <span className="fin-oneliner-badge">一句话看懂财报</span>
+                        <span className="mono muted-sm">{fl.periodLabel}</span>
+                      </div>
+                      {fl.tags.length > 0 && (
+                        <div className="fin-oneliner-tags">
+                          {fl.tags.map((tg) => (
+                            <span key={tg.text} className={`fin-tag tone-${tg.tone}`}>{tg.text}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <p className="fin-oneliner-text">{fl.sentence}</p>
+                  </div>
+                );
+              })()}
+
               {selected && currentReport && (() => {
                 const mr = currentReport;
                 return (
@@ -649,7 +677,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                     <div className="sheet-sec-head masters-head-row">
                       <div>
                         <h3>圆桌初诊 · {mr.compositeScore}</h3>
-                        <span className="muted-sm">{mr!==initial?'根据最新报价和历史样本估算分位变化，盈利和净资产暂按原值。':'基于 '+selected.date+' 档案。'}11 组方法推演，资料不足的视角不计分。</span>
+                        <span className="muted-sm">{mr!==initial?'根据最新报价和历史样本估算分位变化，盈利和净资产暂按原值。':'基于 '+selected.date+' 档案。'}11 组大师视角定量代理推演（护城河与管理层等定性维度仍需人工核实）。</span>
                       </div>
                       <div className="style-switch-group">
                         {MASTER_STYLES.map((st) => (

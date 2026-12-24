@@ -788,3 +788,130 @@ export function buildEtfMetrics(
     actionHint,
   };
 }
+
+export interface FinancialOneLiner {
+  periodLabel: string;
+  tone: 'good' | 'mid' | 'warn';
+  sentence: string;
+  tags: { text: string; tone: 'good' | 'mid' | 'warn' }[];
+}
+
+function fmtPctText(v: number, signed = false, digits = 1): string {
+  const s = signed && v > 0 ? '+' : '';
+  return `${s}${(v * 100).toFixed(digits)}%`;
+}
+
+function finPeriodLabel(f: StockFinancial): string {
+  const d = f.report_date || '';
+  if (f.period) return d ? `${f.period} (${d})` : f.period;
+  const yr = d.slice(0, 4);
+  if (d.endsWith('-03-31')) return `${yr}年一季报 (${d})`;
+  if (d.endsWith('-06-30')) return `${yr}年中报 (${d})`;
+  if (d.endsWith('-09-30')) return `${yr}年三季报 (${d})`;
+  if (d.endsWith('-12-31')) return `${yr}年年报 (${d})`;
+  return d || '最新财报';
+}
+
+export function buildFinancialOneLiner(input: {
+  financials: StockFinancial[];
+  annRoe?: number | null;
+  ncoToProfit?: number | null;
+  deductRatio?: number | null;
+  isFinancial?: boolean;
+  dangerCount?: number;
+  ttmDivYield?: number | null;
+}): FinancialOneLiner | null {
+  const f = input.financials?.[0];
+  if (!f) return null;
+  const tags: { text: string; tone: 'good' | 'mid' | 'warn' }[] = [];
+  const clauses: string[] = [];
+
+  const rev = f.revenue_yoy;
+  const prof = f.profit_yoy;
+  const roe = input.annRoe ?? annualizeRoe(f);
+  const nco = input.ncoToProfit;
+  const ded = input.deductRatio;
+  const debt = f.debt_ratio;
+  const isFin = Boolean(input.isFinancial);
+
+  // 1. Growth clause
+  if (rev != null && Number.isFinite(rev) && prof != null && Number.isFinite(prof)) {
+    if (rev >= 0.15 && prof >= 0.15) {
+      clauses.push(`营收与利润双双高增（营收 ${fmtPctText(rev, true)}、净利 ${fmtPctText(prof, true)}），生意处于扩张期`);
+      tags.push({ text: '双增扩张', tone: 'good' });
+    } else if (rev >= 0 && prof >= 0) {
+      clauses.push(`营收与利润保持正增长（营收 ${fmtPctText(rev, true)}、净利 ${fmtPctText(prof, true)}），经营基本盘较稳`);
+      tags.push({ text: '稳健增长', tone: 'good' });
+    } else if (rev >= 0 && prof < 0) {
+      clauses.push(`增收不增利（营收 ${fmtPctText(rev, true)}、净利 ${fmtPctText(prof, true)}），盈利承压需留意毛利或费用变化`);
+      tags.push({ text: '增收不增利', tone: 'warn' });
+    } else if (rev < 0 && prof >= 0) {
+      clauses.push(`收入回落但利润反增（营收 ${fmtPctText(rev, true)}、净利 ${fmtPctText(prof, true)}），多靠降本或非经常项，需看持续性`);
+      tags.push({ text: '减收增利', tone: 'mid' });
+    } else {
+      clauses.push(`营收和利润同步下滑（营收 ${fmtPctText(rev, true)}、净利 ${fmtPctText(prof, true)}），当前经营处于逆风期`);
+      tags.push({ text: '营收净利双降', tone: 'warn' });
+    }
+  } else if (f.revenue_yi != null && f.profit_yi != null) {
+    clauses.push(`当期实现营收 ${f.revenue_yi.toFixed(1)} 亿、归母净利 ${f.profit_yi.toFixed(1)} 亿`);
+  }
+
+  // 2. Quality & Profitability clause
+  if (!isFin && nco != null && Number.isFinite(nco) && nco < 0.7) {
+    clauses.push(`经营现金流明显弱于账面利润（净现比 ${nco.toFixed(2)}），谨防纸面富贵`);
+    tags.push({ text: '现金流偏弱', tone: 'warn' });
+  } else if (!isFin && nco != null && Number.isFinite(nco) && nco >= 1.0 && roe != null && roe >= 0.15) {
+    clauses.push(`每赚 1 元利润收回 ${nco.toFixed(2)} 元现金且年化 ROE 达 ${fmtPctText(roe)}，赚钱含金量很硬`);
+    tags.push({ text: '真金白银', tone: 'good' });
+  } else if (ded != null && Number.isFinite(ded) && ded < 0.75) {
+    clauses.push(`扣非净利仅占归母 ${fmtPctText(ded, false, 0)}，主业成色需重点核实`);
+    tags.push({ text: '非经常项偏高', tone: 'warn' });
+  } else if (roe != null && Number.isFinite(roe) && roe >= 0.15) {
+    const gmTxt = f.gross_margin != null ? `（毛利率 ${fmtPctText(f.gross_margin)}）` : '';
+    clauses.push(`年化 ROE 达 ${fmtPctText(roe)}${gmTxt}，资本回报能力较强`);
+    tags.push({ text: '高回报', tone: 'good' });
+  } else if (roe != null && Number.isFinite(roe) && roe < 0.06) {
+    clauses.push(`年化 ROE 仅 ${fmtPctText(roe)}，赚钱效率偏低`);
+    tags.push({ text: '回报偏低', tone: 'warn' });
+  } else if (f.gross_margin != null && f.net_margin != null) {
+    clauses.push(`毛利率 ${fmtPctText(f.gross_margin)}、净利率 ${fmtPctText(f.net_margin)}`);
+  }
+
+  // 3. Safety / Closing clause
+  if (!isFin && debt != null && Number.isFinite(debt) && debt >= 0.7) {
+    clauses.push(`资产负债率偏高（${fmtPctText(debt)}），须严控偿债风险。`);
+    tags.push({ text: '高负债', tone: 'warn' });
+  } else if (input.dangerCount && input.dangerCount > 0) {
+    clauses.push(`同时触发 ${input.dangerCount} 项财务红牌，买前务必先排雷。`);
+    tags.push({ text: '有财务红牌', tone: 'warn' });
+  } else if (!isFin && debt != null && Number.isFinite(debt) && debt <= 0.4) {
+    clauses.push(`负债率仅 ${fmtPctText(debt)} 家底稳健，重点看估值性价比。`);
+    tags.push({ text: '低负债稳健', tone: 'good' });
+  } else if (input.ttmDivYield != null && Number.isFinite(input.ttmDivYield) && input.ttmDivYield >= 0.035) {
+    clauses.push(`近一年股息率约 ${fmtPctText(input.ttmDivYield)}，具备一定现金分红安全垫。`);
+    tags.push({ text: '高股息垫底', tone: 'good' });
+  } else {
+    clauses.push('整体财务结构尚可，结合估值分位与行业景气度跟踪。');
+  }
+
+  const warnCount = tags.filter((t) => t.tone === 'warn').length;
+  const goodCount = tags.filter((t) => t.tone === 'good').length;
+  const bothDown = rev != null && prof != null && rev < 0 && prof < 0;
+  const tone: 'good' | 'mid' | 'warn' =
+    (input.dangerCount && input.dangerCount > 0) || warnCount >= 2 || bothDown
+      ? 'warn'
+      : warnCount === 0 && goodCount >= 2
+      ? 'good'
+      : 'mid';
+
+  const body = clauses.slice(0, -1).join('；');
+  const tail = clauses[clauses.length - 1] || '';
+  const sentence = body ? `${body}；${tail}` : tail;
+
+  return {
+    periodLabel: finPeriodLabel(f),
+    tone,
+    sentence,
+    tags: tags.slice(0, 4),
+  };
+}

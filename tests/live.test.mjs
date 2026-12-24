@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 
 // Exercise the same TypeScript modules as the browser without a second build tree.
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/catalog'; export * from './src/data/books'; export * from './src/data/readingGuide'; export * from './src/services/live'; export * from './src/services/eastmoney';",
+  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/analysis'; export * from './src/services/catalog'; export * from './src/data/books'; export * from './src/data/readingGuide'; export * from './src/services/live'; export * from './src/services/eastmoney';",
     resolveDir: process.cwd() },
   bundle: true, format: 'esm', write: false,
 });
@@ -121,4 +121,24 @@ test('editions and work ratings stay distinct, all four-stage guides available',
  assert.equal(rows.length,2);assert.equal(rows[0].ratings.length,2);
  assert.equal(rows[1].ratings.length,1);
  assert.equal(api.BOOKS.filter(b=>api.guide[b.id]).length,24);
+});
+
+test('buildFinancialOneLiner produces accurate plain-Chinese tone and tags',()=>{
+ const good = api.buildFinancialOneLiner({
+  financials:[{report_date:'2026-09-30',period:'2026三季报',revenue_yi:1200,revenue_yoy:0.18,profit_yi:600,profit_yoy:0.22,roe:0.22,gross_margin:0.85,net_margin:0.5,debt_ratio:0.22,eps:50,bps:200}],
+  annRoe:0.29, ncoToProfit:1.12, deductRatio:0.99, isFinancial:false, dangerCount:0, ttmDivYield:0.032,
+ });
+ assert.equal(good.tone,'good');
+ assert.match(good.sentence,/双双高增/);
+ assert.match(good.sentence,/收回 1\.12 元现金/);
+ assert.match(good.sentence,/负债率仅 22\.0%/);
+
+ const warn = api.buildFinancialOneLiner({
+  financials:[{report_date:'2026-06-30',period:'2026中报',revenue_yi:50,revenue_yoy:-0.12,profit_yi:2,profit_yoy:-0.45,roe:0.02,gross_margin:0.2,net_margin:0.04,debt_ratio:0.78,eps:0.1,bps:5}],
+  annRoe:0.04, ncoToProfit:0.35, deductRatio:0.5, isFinancial:false, dangerCount:2,
+ });
+ assert.equal(warn.tone,'warn');
+ assert.match(warn.sentence,/同步下滑/);
+ assert.match(warn.sentence,/纸面富贵/);
+ assert.match(warn.sentence,/资产负债率偏高/);
 });
