@@ -98,3 +98,19 @@
 - `scripts/update_news.py` 的 `curate_x_posts` 统一处理三种时间线来源，先解析文章再限额。优先读取 `tweet.article.content.blocks`，正文至少 800 字符且至少命中两个财经关键词才自动归为长文。不能用导语、预览或分享链接冒充全文。遇 403、429、验证挑战停止补取，设置 `NEWS_SKIP_FX=1` 可主动跳过。保留 7 天全文规则，超期或仅有人工导读时只提供原文入口。
 - `NewsHubTab.tsx` 的综合精选优先中文可读内容，前六条最多穿插两位不同作者的近期 X 长文。X 长文筛选包含导读，按链接 ID 检索，全列表逐页加载。`ManualClipModal.tsx` 的上限改为 60,000 字符，支持从多个链接选择一篇和读取文字块，个人剪藏仍仅保存在本地。图表请对照原站。
 - 运行 `python -m pytest tests/test_news.py -q`，覆盖原生文章块、链接去重、旧导语升级、过期清理、验证挑战与导读降级。
+
+## 9. 同花顺扶摇 Financial-API 集成（A1–A4，2026-12）
+
+- **密钥与安全红线**：统一使用环境变量 / Secret 名 `HITHINK_FINANCE_API_KEY`（绝不写入任何仓库文件、配置、日志或前端包）。在 GitHub Repo Settings → Secrets → Actions 与 Cloudflare Worker `mingjing-fuyao-proxy` → Variables & Secrets 各配置一次（建议使用轮换后的新密钥）。
+- **A1 客户端与工作流**：
+  - `scripts/fuyao_client.py`：`FuyaoClient` 统一封装 `https://fuyao.aicubes.cn`（`X-api-key` 请求头），内置 `0.22s` 节流、`rate_limited` / 5xx 指数退避重试、`daily_limited` 立即熔断（不浪费重试次数），保留 `null` 不转 `0`，报错自动脱敏密钥。单测见 `tests/test_fuyao_client.py`。
+  - `.github/workflows/daily-update.yml`：已向 `news`、`ths_pulse`、`etf_profiles` 注入 `HITHINK_FINANCE_API_KEY`，缺失密钥时采集脚本优雅退出 `0` 并保留旧快照。
+- **A2 短线情绪脉冲与机构龙虎榜**：
+  - `scripts/update_ths_pulse.py` -> `public/data/ths-pulse.json`（涨停统计、连板梯队、跌停池、机构龙虎榜、`all` 回退、同花顺热股、异动原因、深度专题，自动计算 `max_continue_days` 与大白话 `mood_label`/`mood_note`）。
+  - `src/components/ThsPulseSection.tsx` 嵌入 `GlobalMarketsTab.tsx`（含 5 格情绪栏、4 个子分页、`看盘`/`专业` 一键跳转），`OverviewTab.tsx` 在温度计下方渲染紧凑 `.overview-ths-strip`。
+- **A3 30 只主流 ETF 穿透档案**：
+  - `scripts/update_etf_profiles.py` -> `public/data/etf-profiles.json`（30 只主流 ETF 的重仓股与持有人结构；遇到 `daily_limited` 或局部失败时保留其余标的旧档案）。
+- **A4 只读 Cloudflare Worker 代理**：
+  - 源码 `worker/wrangler.jsonc` + `worker/src/index.ts`，部署名 `mingjing-fuyao-proxy`（`https://mingjing-fuyao-proxy.wangqiuquan.workers.dev`）。
+  - 路由：`/health`、`/api/stock-intel?thscode=`、`/api/notice-detail?seq=`、`/api/etf-profile?thscode=`；严格 Origin 白名单（`https://wangqiuquan.github.io` + `localhost`/`127.0.0.1`）、参数正则校验、`caches.default` 边缘缓存（`ctx.waitUntil`）、`daily_limited` 120s 缓存降级。
+  - 前端 `src/services/fuyaoProxy.ts` 接入 `ChartTerminalTab.tsx`：ETF 穿透持仓卡片（快照优先，代理回退，点击成分股直达看盘）+ 个股实时 `.ths-anomaly-banner` + `官方公告` 内按需展开同花顺公告摘要与正文。

@@ -81,7 +81,24 @@ jobs:
           RSSHUB_BASE_URL: ${{ secrets.RSSHUB_BASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
         run: python scripts/update_news.py
+
+      - name: Update THS Fuyao A-share pulse (limit-up / dragon-tiger / hot / topics)
+        id: ths_pulse
+        continue-on-error: true
+        if: steps.freshness.outputs.needed == 'true'
+        env:
+          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
+        run: python scripts/update_ths_pulse.py
+
+      - name: Update THS Fuyao 30-ETF penetrating profiles
+        id: etf_profiles
+        continue-on-error: true
+        if: steps.freshness.outputs.needed == 'true'
+        env:
+          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
+        run: python scripts/update_etf_profiles.py
 
       - name: Commit updated snapshots if changed
         if: steps.freshness.outputs.needed == 'true'
@@ -92,6 +109,12 @@ jobs:
           fi
           if [ "${{ steps.markets.outcome }}" = "success" ]; then
             git add public/data/global-snapshot.json
+          fi
+          if [ "${{ steps.ths_pulse.outcome }}" = "success" ] && [ -f public/data/ths-pulse.json ]; then
+            git add public/data/ths-pulse.json
+          fi
+          if [ "${{ steps.etf_profiles.outcome }}" = "success" ] && [ -f public/data/etf-profiles.json ]; then
+            git add public/data/etf-profiles.json
           fi
           if git diff --cached --quiet; then
             echo "Snapshots unchanged; nothing to commit."
@@ -105,5 +128,5 @@ jobs:
           git push origin HEAD:main
 
       - name: Report partial update
-        if: steps.markets.outcome == 'failure' || steps.news.outcome == 'failure'
+        if: steps.markets.outcome == 'failure' || steps.news.outcome == 'failure' || steps.ths_pulse.outcome == 'failure' || steps.etf_profiles.outcome == 'failure'
         run: echo "::warning::One or more collectors failed. Retained their prior snapshots."

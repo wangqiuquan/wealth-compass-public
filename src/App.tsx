@@ -1,7 +1,8 @@
 import {version} from '../package.json';
 import { useFeed } from './services/live';
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
+import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, ThsPulseSnapshot, UserState, WatchItem } from './types';
+import { fetchThsPulse } from './services/fuyaoProxy';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
 import { fetchLiveGlobalIndices, inferIsEtf, inferSecid } from './services/eastmoney';
@@ -116,8 +117,17 @@ export default function App() {
     })
   }),[market,indices]);
   const [state, setState] = useState<UserState>(() => loadUserState());
+  const [thsPulse, setThsPulse] = useState<ThsPulseSnapshot | null>(null);
   const [activeNews, setActiveNews] = useState<NewsItem | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetchThsPulse().then((data) => {
+      if (alive && data) setThsPulse(data);
+    });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const onHash = () => {
@@ -389,6 +399,7 @@ export default function App() {
               <OverviewTab
                 globalSnap={globalSnap}
                 newsSnap={newsSnap ?? emptyNews}
+                thsPulse={thsPulse}
                 onOpenNews={openNews}
                 onJump={switchTab}
                 onOpenChart={openInChart}
@@ -449,7 +460,10 @@ export default function App() {
             {tab === 'markets' && globalSnap && (
               <GlobalMarketsTab
                 globalSnap={globalSnap}
+                thsPulse={thsPulse}
                 onJump={switchTab}
+                onOpenChart={openInChart}
+                onOpenProChart={openInProChart}
               />
             )}
             {tab === 'stocks' && globalSnap && (

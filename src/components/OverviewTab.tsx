@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { GlobalAsset, GlobalSnapshot, NewsItem, NewsSnapshot, Tone, WatchItem } from '../types';
+import type { GlobalAsset, GlobalSnapshot, NewsItem, NewsSnapshot, ThsPulseSnapshot, Tone, WatchItem } from '../types';
 import {
   buildDailyBrief,
   chgClass,
@@ -18,6 +18,7 @@ import type { TabKey } from '../App';
 interface Props {
   globalSnap: GlobalSnapshot;
   newsSnap: NewsSnapshot;
+  thsPulse?: ThsPulseSnapshot | null;
   onOpenNews: (item: NewsItem) => void;
   onJump: (tab: TabKey) => void;
   onOpenChart?: (item: WatchItem) => void;
@@ -262,6 +263,7 @@ function AssetCell({ a }: { a: GlobalAsset }) {
 export function OverviewTab({
   globalSnap,
   newsSnap,
+  thsPulse = null,
   onOpenNews,
   onJump,
   onOpenChart,
@@ -554,6 +556,27 @@ export function OverviewTab({
             ]}
           />
         </div>
+        {thsPulse?.stats && (
+          <button
+            type="button"
+            className="overview-ths-strip"
+            onClick={() => onJump('markets')}
+          >
+            <span className="eyebrow">THS 短线脉搏</span>
+            <span className="mono">
+              涨停 <strong className="up">{thsPulse.stats.limit_up_stock_count ?? '—'}</strong>
+              {' / '}跌停 <strong className="down">{thsPulse.stats.limit_down_stock_count ?? '—'}</strong>
+              {' · '}封板率{' '}
+              <strong>
+                {thsPulse.stats.seal_rate !== null
+                  ? `${(thsPulse.stats.seal_rate <= 1 ? thsPulse.stats.seal_rate * 100 : thsPulse.stats.seal_rate).toFixed(1)}%`
+                  : '—'}
+              </strong>
+              {thsPulse.stats.max_continue_days ? ` · 最高 ${thsPulse.stats.max_continue_days} 板` : ''}
+            </span>
+            <span className="overview-ths-verdict">{thsPulse.stats.mood_label} · 详情 →</span>
+          </button>
+        )}
       </section>
 
       {/* Top 6 Editorial Picks — Asymmetric Lead + Hairline List */}

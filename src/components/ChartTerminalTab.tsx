@@ -16,7 +16,10 @@ import {
   type Time,
 } from 'lightweight-charts';
 import type {
+  EtfProfileItem,
   GlobalSnapshot,
+  LiveFuyaoNoticeDetail,
+  LiveFuyaoStockIntel,
   MasterStylePref,
   StockCashflowRow,
   StockDividendRow,
@@ -26,6 +29,12 @@ import type {
   StockReportItem,
   WatchItem,
 } from '../types';
+import {
+  fetchEtfProfilesMap,
+  fetchLiveEtfProfile,
+  fetchLiveNoticeDetail,
+  fetchLiveStockIntel,
+} from '../services/fuyaoProxy';
 import type { TabKey } from '../App';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor } from '../format';
 import {
@@ -560,6 +569,12 @@ export function ChartTerminalTab({
   const [notices, setNotices] = useState<StockNoticeItem[]>([]);
   const [stockNews, setStockNews] = useState<StockNewsItem[]>([]);
   const [loadingIntel, setLoadingIntel] = useState(false);
+  const [etfProfile, setEtfProfile] = useState<EtfProfileItem | null>(null);
+  const [etfProfileLoading, setEtfProfileLoading] = useState(false);
+  const [fuyaoIntel, setFuyaoIntel] = useState<LiveFuyaoStockIntel | null>(null);
+  const [noticeDetails, setNoticeDetails] = useState<Record<string, LiveFuyaoNoticeDetail>>({});
+  const [loadingNoticeSeq, setLoadingNoticeSeq] = useState<string | null>(null);
+  const [expandedNoticeSeq, setExpandedNoticeSeq] = useState<string | null>(null);
   const prevIntelCodeRef = useRef<string>('');
   const [costDraft, setCostDraft] = useState('');
   const [loadingChart, setLoadingChart] = useState(true);
@@ -739,6 +754,66 @@ export function ChartTerminalTab({
       alive = false;
     };
   }, [target.code, target.isEtf, intelTick]);
+
+  // Fuyao penetrating ETF profile (snapshot first, live Worker fallback) & live stock anomaly/notice detail
+  useEffect(() => {
+    let alive = true;
+    setNoticeDetails({});
+    setExpandedNoticeSeq(null);
+    setLoadingNoticeSeq(null);
+    if (target.isEtf) {
+      setFuyaoIntel(null);
+      setEtfProfile(null);
+      setEtfProfileLoading(true);
+      fetchEtfProfilesMap()
+        .then(async (map) => {
+          if (!alive) return;
+          const snapItem = map?.[target.code] ?? null;
+          if (snapItem && (snapItem.top_holdings?.length || snapItem.holders)) {
+            setEtfProfile(snapItem);
+            setEtfProfileLoading(false);
+            return;
+          }
+          const liveItem = await fetchLiveEtfProfile(target.code, target.exch);
+          if (!alive) return;
+          setEtfProfile(liveItem);
+          setEtfProfileLoading(false);
+        })
+        .catch(() => {
+          if (alive) setEtfProfileLoading(false);
+        });
+    } else {
+      setEtfProfile(null);
+      setEtfProfileLoading(false);
+      setFuyaoIntel(null);
+      fetchLiveStockIntel(target.code, target.exch)
+        .then((intel) => {
+          if (alive && intel) setFuyaoIntel(intel);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [target.code, target.exch, target.isEtf]);
+
+  const toggleNoticeDetail = (seq: string) => {
+    if (!seq) return;
+    if (expandedNoticeSeq === seq) {
+      setExpandedNoticeSeq(null);
+      return;
+    }
+    setExpandedNoticeSeq(seq);
+    if (noticeDetails[seq]) return;
+    setLoadingNoticeSeq(seq);
+    fetchLiveNoticeDetail(seq)
+      .then((detail) => {
+        if (detail) setNoticeDetails((prev) => ({ ...prev, [seq]: detail }));
+      })
+      .finally(() => {
+        setLoadingNoticeSeq((cur) => (cur === seq ? null : cur));
+      });
+  };
 
   // Fetch active chart timeframe series
   const chartKey = [target.secid,timeframe,fqt,fullHistory].join('/');
@@ -1761,6 +1836,118 @@ export function ChartTerminalTab({
               </div>
             )}
 
+            {/* ETF Penetrating Holdings & Holders Structure (Fuyao Snapshot / Live Proxy) */}
+            {(etfProfileLoading || etfProfile) && (
+              <div className="sheet-section etf-profile-section">
+                <div className="sheet-sec-head">
+                  <div>
+                    <h3>ETF 穿透持仓与持有人结构</h3>
+                    <span className="muted-sm">
+                      {etfProfile?.report_date
+                        ? `报告期 ${etfProfile.report_date} · 点击 A 股重仓成分股可直达看盘`
+                        : '同花顺扶摇基金穿透数据（快照优先，实时代理补查）'}
+                    </span>
+                  </div>
+                  {etfProfile?.main_industry && (
+                    <span className="signal-tag tone-mid">主投：{etfProfile.main_industry}</span>
+                  )}
+                </div>
+                {etfProfileLoading && !etfProfile ? (
+                  <div className="intel-empty muted-sm mono">正在查询 ETF 穿透持仓与持有人结构…</div>
+                ) : etfProfile ? (
+                  <>
+                    <div className="kpi-ledger-6">
+                      <div>
+                        <span>股票仓位</span>
+                        <strong className="mono">
+                          {etfProfile.total_stock_ratio_pct !== null ? `${etfProfile.total_stock_ratio_pct.toFixed(1)}%` : etfProfile.stock_ratio_pct !== null ? `${etfProfile.stock_ratio_pct.toFixed(1)}%` : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>债券仓位</span>
+                        <strong className="mono">
+                          {etfProfile.total_bond_ratio_pct !== null ? `${etfProfile.total_bond_ratio_pct.toFixed(1)}%` : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>前十集中度</span>
+                        <strong className="mono">
+                          {etfProfile.concentration_ratio !== null ? `${etfProfile.concentration_ratio.toFixed(1)}%` : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>机构占比</span>
+                        <strong className="mono">
+                          {etfProfile.holders?.ins_position !== null && etfProfile.holders?.ins_position !== undefined
+                            ? `${etfProfile.holders.ins_position.toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>个人占比</span>
+                        <strong className="mono">
+                          {etfProfile.holders?.psnl_rate !== null && etfProfile.holders?.psnl_rate !== undefined
+                            ? `${etfProfile.holders.psnl_rate.toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>持有人户数</span>
+                        <strong className="mono">
+                          {etfProfile.holders?.holder_amount !== null && etfProfile.holders?.holder_amount !== undefined
+                            ? etfProfile.holders.holder_amount.toLocaleString('zh-CN')
+                            : '—'}
+                        </strong>
+                      </div>
+                    </div>
+                    {etfProfile.top_holdings.length > 0 && (
+                      <div className="etf-holdings-grid">
+                        {etfProfile.top_holdings.map((hd, idx) => {
+                          const canJump = /^\d{6}$/.test(hd.ticker) && /\.(SH|SZ)$/i.test(hd.thscode);
+                          const exchJump = (hd.thscode.split('.')[1]?.toUpperCase() === 'SH' ? 'SH' : 'SZ') as 'SH' | 'SZ';
+                          const secidJump = `${exchJump === 'SH' ? '1' : '0'}.${hd.ticker}`;
+                          const ratio = hd.hold_ratio ?? hd.market_value_rate_pct;
+                          return (
+                            <button
+                              key={`${hd.thscode || hd.ticker}-${idx}`}
+                              type="button"
+                              className="etf-hold-row"
+                              disabled={!canJump}
+                              onClick={() => {
+                                if (!canJump) return;
+                                selectCandidate({
+                                  code: hd.ticker,
+                                  name: hd.stock_name,
+                                  secid: secidJump,
+                                  exch: exchJump,
+                                  isEtf: false,
+                                });
+                              }}
+                            >
+                              <span className="etf-hold-rank mono">{String(hd.rank ?? idx + 1).padStart(2, '0')}</span>
+                              <span className="etf-hold-name">
+                                <strong>{hd.stock_name}</strong>
+                                <small className="mono muted-sm">{hd.ticker || hd.asset_type}</small>
+                              </span>
+                              <span className="etf-hold-ratio mono">
+                                {ratio !== null && ratio !== undefined ? `${ratio.toFixed(2)}%` : '—'}
+                              </span>
+                              {hd.period_increase_rate_pct !== null && (
+                                <span className={`etf-hold-chg mono ${chgClass(hd.period_increase_rate_pct)}`}>
+                                  {hd.period_increase_rate_pct >= 0 ? '+' : ''}
+                                  {hd.period_increase_rate_pct.toFixed(1)}%
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            )}
+
             {/* ETF 3-Master Roundtable */}
             {masterReport && (
               <MastersRoundtableBlock
@@ -1853,6 +2040,27 @@ export function ChartTerminalTab({
                   )}
                 </div>
                 <p className="fin-oneliner-text">{finOneLiner.sentence}</p>
+              </div>
+            )}
+
+            {/* Tonghuashun Fuyao Live Anomaly Analysis Banner */}
+            {fuyaoIntel?.anomaly?.analysis_content && (
+              <div className="ths-anomaly-banner">
+                <div className="ths-anomaly-head">
+                  <span className="ths-anomaly-badge">同花顺异动解读</span>
+                  {fuyaoIntel.anomaly.tag_name && (
+                    <span className="ths-anom-tag">{fuyaoIntel.anomaly.tag_name}</span>
+                  )}
+                  <span className="mono muted-sm">实时扶摇代理</span>
+                </div>
+                <p className="ths-anomaly-text">{fuyaoIntel.anomaly.analysis_content}</p>
+                {fuyaoIntel.anomaly.keyword_list && fuyaoIntel.anomaly.keyword_list.length > 0 && (
+                  <div className="ths-kw-row">
+                    {fuyaoIntel.anomaly.keyword_list.map((kw) => (
+                      <span key={kw} className="ths-kw-chip">{kw}</span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -2467,6 +2675,75 @@ export function ChartTerminalTab({
                           </a>
                         );
                       })}
+                    </div>
+                  )}
+                  {fuyaoIntel?.notices && fuyaoIntel.notices.length > 0 && (
+                    <div className="ths-notice-detail-block">
+                      <div className="ths-notice-detail-head">
+                        <strong>同花顺官方公告 · 在线解读（按需加载）</strong>
+                        <span className="mono muted-sm">点击展开摘要与正文</span>
+                      </div>
+                      <div className="intel-list">
+                        {fuyaoIntel.notices.map((fn) => {
+                          const isOpen = expandedNoticeSeq === fn.seq;
+                          const detail = noticeDetails[fn.seq];
+                          const isLoading = loadingNoticeSeq === fn.seq;
+                          return (
+                            <div key={fn.seq || fn.title} className="intel-notice-card ths-fuyao-notice">
+                              <div className="intel-notice-top">
+                                <span className="intel-notice-meta mono">
+                                  {fn.type ? `${fn.type} · ` : ''}{fn.date || ''} {fn.time || ''}
+                                </span>
+                                <div className="ths-notice-actions">
+                                  {fn.seq && (
+                                    <button
+                                      type="button"
+                                      className="ths-jump-btn"
+                                      onClick={() => toggleNoticeDetail(fn.seq)}
+                                    >
+                                      {isOpen ? '收起' : '展开解读'}
+                                    </button>
+                                  )}
+                                  {fn.pc_url && (
+                                    <a href={fn.pc_url} target="_blank" rel="noopener noreferrer" className="ths-jump-btn">
+                                      原文 ↗
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                              <strong className="intel-notice-title">{fn.title}</strong>
+                              {isOpen && (
+                                <div className="ths-notice-body">
+                                  {isLoading && <p className="muted-sm mono">正在拉取公告详情与解读…</p>}
+                                  {!isLoading && detail && (
+                                    <>
+                                      {detail.ai_summary && (
+                                        <p className="ths-ai-summary">
+                                          <strong>解读摘要：</strong>{detail.ai_summary}
+                                        </p>
+                                      )}
+                                      {!detail.ai_summary && detail.summary && (
+                                        <p className="ths-ai-summary">
+                                          <strong>公告摘要：</strong>{detail.summary}
+                                        </p>
+                                      )}
+                                      {detail.content && (
+                                        <p className="ths-notice-content">{detail.content.slice(0, 1200)}</p>
+                                      )}
+                                      {!detail.ai_summary && !detail.summary && !detail.content && (
+                                        <p className="muted-sm">上游未返回可展示的正文，请点击右上角「原文 ↗」查看。</p>
+                                      )}
+                                    </>
+                                  )}
+                                  {!isLoading && !detail && (
+                                    <p className="muted-sm">暂未获取到详情，请点击右上角「原文 ↗」查看。</p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </>

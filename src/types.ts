@@ -445,3 +445,176 @@ export interface UserState {
   proSmcConfig: SmcPrefs;
   masterStylePref: MasterStylePref;
 }
+
+export interface ThsLimitUpItem {
+  thscode: string;
+  ticker: string;
+  name: string;
+  is_st: boolean;
+  is_new: boolean;
+  last_price: number | null;
+  change_pct: number | null;
+  limit_up_time: string;
+  reason: string;
+  continue_day_text: string;
+  continue_day_cnt: number | null;
+  seal_money: number | null;
+  max_seal_money: number | null;
+}
+
+export interface ThsDragonTigerItem {
+  thscode: string;
+  ticker: string;
+  name: string;
+  change_pct: number | null;
+  net_value: number | null;
+  net_rate: number | null;
+  buy_value: number | null;
+  sell_value: number | null;
+  hot_rank: number | null;
+  limit_reason: string;
+  range_days: string;
+}
+
+export interface ThsHotStockItem {
+  thscode: string;
+  ticker: string;
+  name: string;
+  rank: number | null;
+  heat: number | null;
+  rank_change: number | null;
+  rank_trend: string;
+  anomaly_tag: string;
+  anomaly_text: string;
+  keywords: string[];
+}
+
+export interface ThsTopicItem {
+  id: string;
+  title: string;
+  url: string;
+  type: string;
+  cover: string;
+  updated_at: string;
+  propagation_chain: string[];
+}
+
+export interface ThsPulseSnapshot {
+  meta: {
+    generated_at: string;
+    trade_date: string;
+    source: string;
+    request_count: number;
+    degraded: boolean;
+    errors?: string[];
+  };
+  stats: {
+    trade_date: string;
+    seal_rate: number | null;
+    open_stock_count: number | null;
+    limit_up_stock_count: number | null;
+    touched_limit_up_stock_count: number | null;
+    limit_down_stock_count: number | null;
+    max_continue_days: number | null;
+    mood_label: string;
+    mood_note: string;
+    page_boards?: unknown[];
+  };
+  limit_up_pool: ThsLimitUpItem[];
+  dragon_tiger: {
+    trade_date: string;
+    board_type: string;
+    items: ThsDragonTigerItem[];
+  };
+  hot_stocks: ThsHotStockItem[];
+  topics: ThsTopicItem[];
+}
+
+export interface EtfHoldingItem {
+  thscode: string;
+  ticker: string;
+  stock_name: string;
+  hold_ratio: number | null;
+  asset_type: string;
+  position_capital: number | null;
+  position_count: number | null;
+  market_value_rate_pct: number | null;
+  period_increase_rate_pct: number | null;
+  rank: number | null;
+}
+
+export interface EtfHoldersDetail {
+  report_date: string | null;
+  ins_position: number | null;
+  psnl_rate: number | null;
+  mgmt_staff_hold_rate: number | null;
+  holder_amount: number | null;
+  avg_holder_share: number | null;
+  merge_scope: string;
+}
+
+export interface EtfProfileItem {
+  thscode: string;
+  code: string;
+  report_date: string | null;
+  total_stock_ratio_pct: number | null;
+  total_bond_ratio_pct: number | null;
+  total_fund_ratio_pct: number | null;
+  stock_ratio_pct: number | null;
+  turnover_rate_pct: number | null;
+  main_industry: string;
+  concentration_ratio: number | null;
+  top_holdings: EtfHoldingItem[];
+  holders: EtfHoldersDetail | null;
+  fetched_at: string;
+}
+
+export interface EtfProfileSnapshot {
+  meta: {
+    generated_at: string;
+    source: string;
+    target_count: number;
+    cached_count: number;
+    updated_this_run: number;
+    request_count: number;
+    degraded: boolean;
+    errors?: string[];
+  };
+  items: Record<string, EtfProfileItem>;
+}
+
+export interface LiveFuyaoAnomaly {
+  thscode: string;
+  stock_name?: string;
+  tag_name?: string;
+  analysis_content?: string;
+  keyword_list?: string[];
+}
+
+export interface LiveFuyaoNoticeItem {
+  seq: string;
+  title: string;
+  date?: string;
+  time?: string;
+  type?: string;
+  pc_url?: string;
+  note_type?: string;
+}
+
+export interface LiveFuyaoStockIntel {
+  thscode: string;
+  anomaly: LiveFuyaoAnomaly | null;
+  notices: LiveFuyaoNoticeItem[];
+  fetched_at: string;
+  degraded?: boolean;
+}
+
+export interface LiveFuyaoNoticeDetail {
+  seq: string;
+  title?: string;
+  content?: string;
+  summary?: string;
+  ai_summary?: string;
+  date?: string;
+  pc_url?: string;
+}

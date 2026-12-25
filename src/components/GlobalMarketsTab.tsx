@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import type { GlobalAsset, GlobalSnapshot, IndexGroup, IndexItem, MarginSummary, Tone } from '../types';
+import type { GlobalAsset, GlobalSnapshot, IndexGroup, IndexItem, MarginSummary, ThsPulseSnapshot, Tone, WatchItem } from '../types';
 import type { TabKey } from '../App';
 import { chgClass, fmtNum, fmtPct, fmtPrice, fmtYi, tempColor, toneColor } from '../format';
+import { ThsPulseSection } from './ThsPulseSection';
 
 interface Props {
   globalSnap: GlobalSnapshot;
+  thsPulse?: ThsPulseSnapshot | null;
   onJump: (tab: TabKey) => void;
+  onOpenChart?: (item: WatchItem) => void;
+  onOpenProChart?: (item: WatchItem) => void;
 }
 
 type AssetGroupFilter = 'all' | GlobalAsset['group'];
@@ -511,7 +515,7 @@ function TrendDots({ item }: { item: IndexItem }) {
   );
 }
 
-export function GlobalMarketsTab({ globalSnap, onJump }: Props) {
+export function GlobalMarketsTab({ globalSnap, thsPulse = null, onJump, onOpenChart, onOpenProChart }: Props) {
   const { thermometer, erp, treasury, breadth, margin, us_sentiment: usSent, global_assets: globalAssets, indices } = globalSnap;
 
   const [glossaryOpen, setGlossaryOpen] = useState(false);
@@ -636,6 +640,7 @@ export function GlobalMarketsTab({ globalSnap, onJump }: Props) {
       <nav className="anchor-strip" aria-label="页面跳转">
         <div className="text-tabs">
           <button type="button" className="text-tab active" onClick={() => scrollTo('sec-ashare-thermo')}>A股温度计</button>
+          <button type="button" className="text-tab" onClick={() => scrollTo('sec-ths-pulse')}>情绪与龙虎榜</button>
           <button type="button" className="text-tab" onClick={() => scrollTo('sec-erp')}>股债性价比与国债</button>
           <button type="button" className="text-tab" onClick={() => scrollTo('sec-us-sentiment')}>美股情绪</button>
           <button type="button" className="text-tab" onClick={() => scrollTo('sec-global-assets')}>{globalAssets.length} 项全球资产</button>
@@ -726,6 +731,13 @@ export function GlobalMarketsTab({ globalSnap, onJump }: Props) {
           </div>
         </div>
       </section>
+
+      {/* THS Fuyao Short-Term Mood Pulse & Dragon-Tiger */}
+      <ThsPulseSection
+        pulse={thsPulse}
+        onOpenChart={onOpenChart}
+        onOpenProChart={onOpenProChart}
+      />
 
       {/* ERP Curve + Treasury Yields */}
       <section id="sec-erp" className="editorial-section">
