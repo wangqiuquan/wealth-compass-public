@@ -221,7 +221,9 @@ function normalizeNoticeDetail(seq: string, raw: unknown): Record<string, unknow
   if (!obj) return null;
   const content = String(obj.content ?? obj.text ?? obj.body ?? '').trim();
   const summary = String(obj.summary ?? obj.abstract ?? '').trim();
-  const aiSummary = String(obj.ai_summary ?? obj.interpretation ?? '').trim();
+  const aiSummary = String(
+    obj.ai_summary ?? obj.interpretation ?? obj.monthly_report_interpretation ?? '',
+  ).trim();
   return {
     seq,
     title: String(obj.title ?? '').trim(),

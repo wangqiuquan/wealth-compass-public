@@ -1860,7 +1860,11 @@ export function ChartTerminalTab({
                       <div>
                         <span>股票仓位</span>
                         <strong className="mono">
-                          {etfProfile.total_stock_ratio_pct !== null ? `${etfProfile.total_stock_ratio_pct.toFixed(1)}%` : etfProfile.stock_ratio_pct !== null ? `${etfProfile.stock_ratio_pct.toFixed(1)}%` : '—'}
+                          {etfProfile.stock_ratio_pct !== null
+                            ? `${etfProfile.stock_ratio_pct.toFixed(1)}%`
+                            : etfProfile.total_stock_ratio_pct !== null
+                            ? `${etfProfile.total_stock_ratio_pct.toFixed(1)}%`
+                            : '—'}
                         </strong>
                       </div>
                       <div>
@@ -1872,7 +1876,9 @@ export function ChartTerminalTab({
                       <div>
                         <span>前十集中度</span>
                         <strong className="mono">
-                          {etfProfile.concentration_ratio !== null ? `${etfProfile.concentration_ratio.toFixed(1)}%` : '—'}
+                          {etfProfile.concentration_ratio !== null
+                            ? `${(etfProfile.concentration_ratio <= 1 ? etfProfile.concentration_ratio * 100 : etfProfile.concentration_ratio).toFixed(1)}%`
+                            : '—'}
                         </strong>
                       </div>
                       <div>
@@ -2692,7 +2698,7 @@ export function ChartTerminalTab({
                             <div key={fn.seq || fn.title} className="intel-notice-card ths-fuyao-notice">
                               <div className="intel-notice-top">
                                 <span className="intel-notice-meta mono">
-                                  {fn.type ? `${fn.type} · ` : ''}{fn.date || ''} {fn.time || ''}
+                                  {fn.type ? `${fn.type} · ` : ''}{fn.date || ''}
                                 </span>
                                 <div className="ths-notice-actions">
                                   {fn.seq && (
