@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { NewsItem, NewsPlatform, TopicMeta } from '../types';
-import { todayDateKey } from '../format';
+import { isSafeHttpUrl, todayDateKey } from '../format';
 
 interface Props {
   open: boolean;
@@ -148,10 +148,13 @@ export function ManualClipModal({ open, topics, onClose, onSave, source }: Props
   const estMinutes = readingMinutes(body);
 
   const resetAndClose = () => {
+    setPlatform(source ? 'x' : 'douyin');
+    setTopic(source?.topic || topics[0]?.id || 'macro');
     setUrl('');
     setAuthor('');
     setTitle('');
     setBody('');
+    setHasMedia(false);
     setLikes(undefined);
     setRetweets(undefined);
     setReplies(undefined);
@@ -249,7 +252,7 @@ export function ManualClipModal({ open, topics, onClose, onSave, source }: Props
     const pubDate = iso.slice(0, 10) || todayDateKey();
     const hasCjk = /[\u4e00-\u9fff]/.test(`${cleanTitle}${finalBody}`);
     const bodyChars = finalBody.replace(/\s+/g, '').length;
-    const safeUrl = /^https?:\/\//i.test(rawUrl)
+    const safeUrl = isSafeHttpUrl(rawUrl)
       ? rawUrl
       : platform === 'x'
         ? 'https://x.com'

@@ -1,4 +1,4 @@
-import { acceptsQuote, analysisStamp, mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
+import { acceptsQuote, analysisStamp, hasOverlapDrift, mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
 import { useDrawings } from './useDrawings'
 import { heikinAshi, registerProOverlays } from '../services/proOverlays'
 import { ProIndicators, readSettings, settingsKey, type Settings } from './ProIndicators'
@@ -629,6 +629,8 @@ interface PaneProps {
   savedDrawings: SavedDrawing[];
   costPrice: number | null;
   replayActive?: boolean;
+  replayLoading?: boolean;
+  replayError?: string | null;
   replayData?: KLineData[] | null;
   replayIdx?: number;
   replayResetSeq?: number;
@@ -659,6 +661,8 @@ function ProChartPane({
   savedDrawings,
   costPrice,
   replayActive = false,
+  replayLoading = false,
+  replayError = null,
   replayData = null,
   replayIdx = 0,
   replayResetSeq = 0,
@@ -694,6 +698,7 @@ function ProChartPane({
   const replayPushRef = useRef<((data: KLineData) => void) | null>(null);
   const prevReplayIdxRef = useRef<number>(-1);
   const prevReplayResetRef = useRef<number>(-1);
+  const resizeRafRef = useRef<number | null>(null);
   const [subStackMode, setSubStackMode] = useState(false);
   const [latestQuote, setQuote] = useState<LiveQuote | null>(null);
   const quote = latestQuote?.secid === pane.target.secid ? latestQuote : null;
@@ -747,6 +752,10 @@ function ProChartPane({
     ro.observe(el);
 
     return () => {
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
       charts.current.delete(pane.id)
       ro.disconnect();
       dispose(el);
@@ -761,7 +770,8 @@ function ProChartPane({
     price:quote?.code===pane.target.code ? quote.price : undefined, name:quote?.name||pane.target.name
   })
   useEffect(()=>{
-    const chart=chartRef.current!
+    const chart=chartRef.current;
+    if (!chart) return;
     chart.setStyles({candle:{type:form==='ha'?'candle_solid':form}})
     chart.overrideYAxis({paneId:'candle_pane',name:axis})
   },[axis,form,dark,loading,replayActive])
@@ -799,6 +809,8 @@ function ProChartPane({
   const livePush = useRef<((bar: KLineData) => void) | null>(null);
   const [quoteFailed, setQuoteFailed] = useState(false);
   const [history, setHistory] = useState<KlineBar[]>([]);
+  const historyRef = useRef<KlineBar[]>(history);
+  historyRef.current = history;
   const seriesKey = [pane.target.secid,pane.tf,pane.fqt,pane.fullHistory,replayActive].join('/');
   const loaded = useRef('');
   const rendered = useRef('');
@@ -836,21 +848,33 @@ function ProChartPane({
     replayPushRef.current = null;
   },[seriesKey]);
 
-  useFeed(seriesKey+'/'+refreshTick,15,autoRefresh && !replayActive,async current=>{
+  useFeed(seriesKey+'/'+refreshTick,15,autoRefresh && !replayActive,async (current, signal)=>{
     if (replayActive) return;
     const first = loaded.current !== seriesKey;
     const spec = PRO_TFS.find(t=>t.key===pane.tf)!;
     const full = Boolean(pane.fullHistory && isDailyOrAbove(pane.tf));
     try {
       const rows = first && full
-        ? await fetchFullKline(pane.target.secid,Number(pane.tf) as 101|102|103,pane.fqt)
+        ? await fetchFullKline(pane.target.secid,Number(pane.tf) as 101|102|103,pane.fqt,signal)
         : await fetchKline(pane.target.secid,Number(pane.tf),pane.fqt,first?spec.limit:12);
       if (!current()) return;
       if (!rows.length) throw new Error('未返回 K 线');
+      if (!first && hasOverlapDrift(historyRef.current, rows)) {
+        const refreshed = full
+          ? await fetchFullKline(pane.target.secid,Number(pane.tf) as 101|102|103,pane.fqt,signal)
+          : await fetchKline(pane.target.secid,Number(pane.tf),pane.fqt,spec.limit);
+        if (!current()) return;
+        loaded.current = seriesKey;
+        rendered.current = '';
+        setHistory(refreshed);
+        setErr(null);
+        return;
+      }
       loaded.current = seriesKey;
       setHistory(prev=>first ? rows : mergeBars(prev,rows));
       setErr(null);
     } catch(e) {
+      if ((e as { name?: string })?.name === 'AbortError' || signal.aborted) return;
       if (current()) {
         setErr(first ? '历史行情暂缺，请稍后重试' : '图表更新失败，保留上次数据');
         setLoading(false);
@@ -908,7 +932,12 @@ function ProChartPane({
 
   // Bar Replay effect: strictly zero future data via slice + subscribeBar smooth append
   useEffect(() => {
-    if (!replayActive || !replayData || !replayData.length) return;
+    if (!replayActive) return;
+    if (!replayData || !replayData.length) {
+      setLoading(Boolean(replayLoading));
+      setErr(replayError ?? null);
+      return;
+    }
     const chart = chartRef.current;
     if (!chart) return;
     const safeIdx = Math.max(0, Math.min(replayData.length - 1, replayIdx));
@@ -967,7 +996,7 @@ function ProChartPane({
     prevReplayIdxRef.current = safeIdx;
     prevReplayResetRef.current = replayResetSeq;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [replayActive, replayData, replayIdx, replayResetSeq, replayBlindMask, pane.tf, pane.target.code, pane.target.isEtf, replayDecimals, ha]);
+  }, [replayActive, replayLoading, replayError, replayData, replayIdx, replayResetSeq, replayBlindMask, pane.tf, pane.target.code, pane.target.isEtf, replayDecimals, ha]);
 
   // Sync main & sub indicators with compact sub-pane heights
   const syncIndicators = (chart: Chart, mainInds: string[], subInds: string[]) => {
@@ -1003,7 +1032,11 @@ function ProChartPane({
       }
     }
     if (changed) {
-      requestAnimationFrame(() => chart.resize());
+      if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = requestAnimationFrame(() => {
+        resizeRafRef.current = null;
+        if (chartRef.current === chart) chart.resize();
+      });
     }
   };
 
@@ -1257,6 +1290,10 @@ export default function ProChartTab({
   const [blindRevealed, setBlindRevealed] = useState(false);
   const [replaySim, setReplaySim] = useState<ReplaySimState>(() => makeEmptySim(0, null));
   const [simWarn, setSimWarn] = useState<string | null>(null);
+  const prevFqtBeforeReplayRef = useRef<0 | 1 | 2>(1);
+  const prevEquityIdxRef = useRef<number>(-1);
+  const blindStartDateRef = useRef<string | null>(null);
+  const blindStartRatioRef = useRef<number | null>(null);
 
   // Cached fundamental/master bundle per secid for right-rail "大师会诊" tab
   interface MasterBundle {
@@ -1290,6 +1327,7 @@ export default function ProChartTab({
   useEffect(() => {
     if (!replayOpen) return;
     let alive = true;
+    const ctrl = new AbortController();
     setReplayPlaying(false);
     setReplayLoading(true);
     fullReplayBarsRef.current = [];
@@ -1297,7 +1335,8 @@ export default function ProChartTab({
     setReplayTotal(0);
     setReplayIdx(0);
     setReplayStartIdx(0);
-    setReplaySim(makeEmptySim(0,null));
+    prevEquityIdxRef.current = -1;
+    setReplaySim(makeEmptySim(0, null));
     setReplayError(null);
     setSimWarn(null);
 
@@ -1308,7 +1347,7 @@ export default function ProChartTab({
       return;
     }
 
-    fetchFullKline(activePane.target.secid, Number(replayTf) as 101 | 102 | 103, activePane.fqt)
+    fetchFullKline(activePane.target.secid, Number(replayTf) as 101 | 102 | 103, activePane.fqt, ctrl.signal)
       .then((bars) => {
         if (!alive) return;
         if (!bars.length) {
@@ -1329,45 +1368,67 @@ export default function ProChartTab({
         setReplayKdata(kdata);
         setReplayTotal(bars.length);
 
-        // Default start: ~1 year ago (or ~60% mark if shorter)
-        const targetBar = bars[Math.max(0, bars.length - 250)];
-        const defaultStart = bars.length > 320 ? bars.length - 250 : Math.max(0, Math.floor(bars.length * 0.5));
-        setReplayStartIdx(defaultStart);
-        setReplayIdx(defaultStart);
-        setReplayDateInput(String(bars[defaultStart]?.time || targetBar?.time || '').slice(0, 10));
-        setReplaySim(makeEmptySim(defaultStart, bars[defaultStart]?.close ?? null));
+        // Preserve blind random start across fqt switches instead of resetting to defaultStart
+        let startIdx = bars.length > 320 ? bars.length - 250 : Math.max(0, Math.floor(bars.length * 0.5));
+        if (blindActive) {
+          if (blindStartDateRef.current) {
+            const byDate = bars.findIndex((b) => String(b.time).slice(0, 10) >= blindStartDateRef.current!);
+            if (byDate >= 0) startIdx = byDate;
+          } else if (blindStartRatioRef.current !== null) {
+            startIdx = Math.max(0, Math.min(bars.length - 1, Math.floor(bars.length * blindStartRatioRef.current)));
+          }
+        }
+        const targetBar = bars[startIdx];
+        prevEquityIdxRef.current = startIdx;
+        setReplayStartIdx(startIdx);
+        setReplayIdx(startIdx);
+        setReplayDateInput(String(targetBar?.time || '').slice(0, 10));
+        setReplaySim(makeEmptySim(startIdx, targetBar?.close ?? null));
         setReplayResetSeq((v) => v + 1);
         setReplayLoading(false);
       })
       .catch((e: unknown) => {
-        if (!alive) return;
+        if (!alive || ctrl.signal.aborted || (e as { name?: string })?.name === 'AbortError') return;
         setReplayError(e instanceof Error ? e.message : '全量历史 K 线拉取失败');
         setReplayLoading(false);
       });
 
     return () => {
       alive = false;
+      ctrl.abort();
     };
   }, [replayOpen, activePane.id, activePane.target.secid, activePane.tf, activePane.fqt, replayTf]);
 
-  // Update simulation equity peak & max drawdown as replay advances
+  // Update simulation equity peak & max drawdown across EVERY intermediate bar (never skip on +5 / slider jumps)
   useEffect(() => {
     if (!replayOpen || !replayTotal) return;
-    const bar = fullReplayBarsRef.current[replayIdx];
+    const bars = fullReplayBarsRef.current;
+    const bar = bars[replayIdx];
     if (!bar) return;
     const curPrice = bar.close;
     if (curPrice <= 0) {
-      setSimWarn('当前回放 K 线前复权价 ≤ 0，请切换「不复权」或「后复权」后再模拟交易。');
+      setSimWarn('当前回放 K 线复权价 ≤ 0，建议切换「后复权」后再模拟交易。');
+      prevEquityIdxRef.current = replayIdx;
       return;
     }
     setSimWarn(null);
+    const fromIdx = prevEquityIdxRef.current >= 0 && prevEquityIdxRef.current < replayIdx
+      ? prevEquityIdxRef.current + 1
+      : replayIdx;
+    prevEquityIdxRef.current = replayIdx;
     setReplaySim((prev) => {
-      const equity = prev.cash + prev.shares * curPrice;
-      const peak = Math.max(prev.peakEquity, equity);
-      const dd = peak > 0 ? equity / peak - 1 : 0;
-      const nextMdd = Math.min(prev.maxDrawdown, dd);
-      if (peak === prev.peakEquity && nextMdd === prev.maxDrawdown) return prev;
-      return { ...prev, peakEquity: peak, maxDrawdown: nextMdd };
+      let peak = prev.peakEquity;
+      let mdd = prev.maxDrawdown;
+      for (let i = fromIdx; i <= replayIdx; i++) {
+        const b = bars[i];
+        if (!b || b.close <= 0) continue;
+        const equity = prev.cash + prev.shares * b.close;
+        if (equity > peak) peak = equity;
+        const dd = peak > 0 ? equity / peak - 1 : 0;
+        if (dd < mdd) mdd = dd;
+      }
+      if (peak === prev.peakEquity && mdd === prev.maxDrawdown) return prev;
+      return { ...prev, peakEquity: peak, maxDrawdown: mdd };
     });
   }, [replayIdx, replayOpen, replayTotal]);
 
@@ -1376,6 +1437,9 @@ export default function ProChartTab({
     if (replayOpen && blindActive && !blindRevealed && replayTotal > 0 && replayIdx >= replayTotal - 1) {
       setBlindRevealed(true);
       setReplayPlaying(false);
+      if (window.location.hash === '#pro/blind') {
+        window.location.hash = `pro/${activePane.target.code}`;
+      }
       onToast(`已播放至末尾，盲测自动揭晓：${activeQuote?.name || activePane.target.name}（${activePane.target.code}）`);
     }
   }, [replayOpen, blindActive, blindRevealed, replayIdx, replayTotal, activeQuote?.name, activePane.target.name, activePane.target.code, onToast]);
@@ -1427,18 +1491,28 @@ export default function ProChartTab({
     const bars = fullReplayBarsRef.current;
     if (!bars.length) return;
     const clamped = Math.max(0, Math.min(bars.length - 1, targetIdx));
+    prevEquityIdxRef.current = clamped;
     setReplayPlaying(false);
     setReplayStartIdx(clamped);
     setReplayIdx(clamped);
     setReplayDateInput(String(bars[clamped]?.time || '').slice(0, 10));
     setReplaySim(makeEmptySim(clamped, bars[clamped]?.close ?? null));
-    setSimWarn(bars[clamped]?.close <= 0 ? '当前起点前复权价 ≤ 0，请切换「不复权」或「后复权」后再模拟交易。' : null);
+    setSimWarn(bars[clamped]?.close <= 0 ? '当前起点复权价 ≤ 0，建议切换「后复权」后再模拟交易。' : null);
     if (opts?.blind === true) {
+      blindStartDateRef.current = String(bars[clamped]?.time || '').slice(0, 10) || null;
+      blindStartRatioRef.current = bars.length > 0 ? clamped / bars.length : null;
       setBlindActive(true);
       setBlindRevealed(false);
+      setCostMenuOpen(false);
+      window.location.hash = 'pro/blind';
     } else if (opts?.blind === false) {
+      blindStartDateRef.current = null;
+      blindStartRatioRef.current = null;
       setBlindActive(false);
       setBlindRevealed(false);
+      if (window.location.hash === '#pro/blind') {
+        window.location.hash = `pro/${activePane.target.code}`;
+      }
     }
     setReplayResetSeq((v) => v + 1);
     if (opts?.msg) onToast(opts.msg);
@@ -1613,21 +1687,32 @@ export default function ProChartTab({
       setReplayOpen(false);
       setBlindActive(false);
       setBlindRevealed(false);
+      blindStartDateRef.current = null;
+      blindStartRatioRef.current = null;
       setSimWarn(null);
       setReplayKdata(null);
+      if (window.location.hash === '#pro/blind') {
+        window.location.hash = `pro/${activePane.target.code}`;
+      }
+      // Restore prior fqt setting when exiting replay
+      updateActivePane({ fqt: prevFqtBeforeReplayRef.current });
       return;
     }
-    if(activeId==="p0")setLayout(1);
+    if (activeId === 'p0') setLayout(1);
+    prevFqtBeforeReplayRef.current = activePane.fqt;
     setReplayOpen(true);
     setBlindActive(false);
     setBlindRevealed(false);
     setSmcMenuOpen(false);
     setIndMenuOpen(false);
     setCostMenuOpen(false);
+    // Default replay simulation to 后复权 (fqt=2) for continuous positive dividend-adjusted returns.
+    const patch: Partial<PaneState> = { fqt: 2 };
     if (!isDailyOrAbove(activePane.tf)) {
-      updateActivePane({ tf: '101' });
-      onToast('已切换至日K并加载上市至今全部历史用于回放练习');
+      patch.tf = '101';
     }
+    updateActivePane(patch);
+    onToast('已进入回放练习（默认切换后复权口径，避免负价与假除权回撤）');
   };
 
   const toggleActiveFullHistory = () => {
@@ -1641,7 +1726,7 @@ export default function ProChartTab({
 
   const showAnalysis = sideOpen && sideTab === 'masters' && !replayOpen;
   useEffect(()=>{ setActiveBundle(null); setLoadingMaster(true); },[activePane.target.secid,showAnalysis]);
-  useFeed([activePane.target.secid,refreshTick,showAnalysis,activeQuote?.tradeDate].join('/'),
+  useFeed([activePane.target.secid,refreshTick,showAnalysis].join('/'),
     600, autoRefresh && showAnalysis, async current => {
     if (!showAnalysis) return;
     const t = activePane.target;
@@ -1734,11 +1819,17 @@ export default function ProChartTab({
     return { report, deep, costEval };
   }, [showAnalysis, activeQuote, activeBundle, activePane.target, globalSnap, masterStyle, activeCost]);
 
-  // Sync external initial target
+  // Sync external initial target without clobbering a freshly selected Chinese name when hash echoes back code-only.
   useEffect(() => {
     if (!initialTarget) return;
     setPanes((prev) =>
-      prev.map((p) => (p.id === activeId ? { ...p, target: initialTarget } : p)),
+      prev.map((p) => {
+        if (p.id !== activeId) return p;
+        if (p.target.secid === initialTarget.secid) {
+          if (p.target.name !== p.target.code && initialTarget.name === initialTarget.code) return p;
+        }
+        return { ...p, target: initialTarget };
+      }),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialTarget?.secid]);
@@ -2026,21 +2117,24 @@ export default function ProChartTab({
             )}
           </div>
 
-          {/* Personal Cost Line Popover */}
+          {/* Personal Cost Line Popover (disabled while blind test hides target identity) */}
           <div className="pro-pop-wrap pro-mobile-secondary">
             <button
               type="button"
-              className={`pro-btn ${activeCost !== null ? 'active' : ''}`}
+              className={`pro-btn ${activeCost !== null && !replayBlindMask ? 'active' : ''}`}
+              disabled={replayBlindMask}
+              title={replayBlindMask ? '盲测期间已禁用成本线以免泄露标的' : '设置个人持仓成本参考线'}
               onClick={() => {
+                if (replayBlindMask) return;
                 setCostInput(activeCost !== null ? String(activeCost) : '');
                 setCostMenuOpen((v) => !v);
                 setSmcMenuOpen(false);
                 setIndMenuOpen(false);
               }}
             >
-              成本线{activeCost !== null ? ` ¥${activeCost}` : ''}
+              {replayBlindMask ? '成本线(隐)' : `成本线${activeCost !== null ? ` ¥${activeCost}` : ''}`}
             </button>
-            {costMenuOpen && (
+            {costMenuOpen && !replayBlindMask && (
               <div className="pro-popover">
                 <div className="pro-pop-title">{activePane.target.name} · 个人持仓成本线</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
@@ -2287,6 +2381,9 @@ export default function ProChartTab({
                   onClick={() => {
                     setBlindRevealed(true);
                     setReplayPlaying(false);
+                    if (window.location.hash === '#pro/blind') {
+                      window.location.hash = `pro/${activePane.target.code}`;
+                    }
                   }}
                 >
                   揭晓盲测
@@ -2436,7 +2533,9 @@ export default function ProChartTab({
               >
                 重置模拟
               </button>
-              <span className="pro-sim-fee mono">单边手续费 0.03% · {replaySim.shares > 1e-8 ? `持仓中 (${replayCurBar && replayCurBar.close > 0 ? Math.min(100, (replaySim.shares * replayCurBar.close / Math.max(1, replayEquity)) * 100).toFixed(0) : '—'}%)` : '空仓'}</span>
+              <span className="pro-sim-fee mono">
+                单边手续费 0.03%（不含印花税/T+1/100股整手约束 · {activePane.fqt === 2 ? '后复权' : activePane.fqt === 0 ? '不复权' : '前复权'}口径{form === 'ha' ? ' · 买卖标记锚定 HA 柱位，成交取真实收盘价' : ''}） · {replaySim.shares > 1e-8 ? `持仓中 (${replayCurBar && replayCurBar.close > 0 ? Math.min(100, (replaySim.shares * replayCurBar.close / Math.max(1, replayEquity)) * 100).toFixed(0) : '—'}%)` : '空仓'}
+              </span>
             </div>
 
             <div className="pro-sim-stats mono">
@@ -2543,6 +2642,8 @@ export default function ProChartTab({
               savedDrawings={drawingsBySecid[p.target.secid] || []}
               costPrice={costLines[p.target.secid] ?? null}
               replayActive={replayOpen && p.id === activePane.id}
+              replayLoading={replayOpen && p.id === activePane.id ? replayLoading : false}
+              replayError={replayOpen && p.id === activePane.id ? replayError : null}
               replayData={replayOpen && p.id === activePane.id ? replayKdata : null}
               replayIdx={replayOpen && p.id === activePane.id ? replayIdx : 0}
               replayResetSeq={replayOpen && p.id === activePane.id ? replayResetSeq : 0}
@@ -2610,6 +2711,9 @@ export default function ProChartTab({
                   onClick={() => {
                     setBlindRevealed(true);
                     setReplayPlaying(false);
+                    if (window.location.hash === '#pro/blind') {
+                      window.location.hash = `pro/${activePane.target.code}`;
+                    }
                   }}
                 >
                   揭晓盲测答案
@@ -2752,13 +2856,15 @@ export default function ProChartTab({
                   <p><b>FVG 缺口</b>：急涨急跌留下的价格真空区，常被回测。</p>
                 </div>
 
-                <button
-                  type="button"
-                  className="pro-jump-btn"
-                  onClick={() => onOpenSimpleChart(activePane.target)}
-                >
-                  去「看盘」看完整财报与体检 →
-                </button>
+                {!replayBlindMask && (
+                  <button
+                    type="button"
+                    className="pro-jump-btn"
+                    onClick={() => onOpenSimpleChart(activePane.target)}
+                  >
+                    去「看盘」看完整财报与体检 →
+                  </button>
+                )}
               </div>
             ) : (
               <div className="pro-watch-list">

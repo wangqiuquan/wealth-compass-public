@@ -271,10 +271,21 @@ export function OverviewTab({
   onToast,
 }: Props) {
   const [copied, setCopied] = useState(false);
+  const [masterCount, setMasterCount] = useState<number | null>(null);
   const [quickQ, setQuickQ] = useState('');
   const [quickHits, setQuickHits] = useState<SearchCandidate[]>([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const quickBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    import('../data/mastersLibrary')
+      .then((m) => {
+        if (alive) setMasterCount(m.MASTERS_LIBRARY.length);
+      })
+      .catch(() => { /* ignore optional count load error */ });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -457,7 +468,7 @@ export function OverviewTab({
                 盲测回放练习
               </button>
               <button type="button" className="hero-chip-link" onClick={() => onJump('news')}>
-                12 篇大师文库
+                {masterCount ? `${masterCount} 篇大师文库` : '大师文库'}
               </button>
             </div>
           </div>
@@ -473,7 +484,18 @@ export function OverviewTab({
         </div>
 
         {/* Right: Zero-photo Live Market Pendulum & Breadth Cockpit */}
-        <div className="hero-cockpit" onClick={() => onJump('markets')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onJump('markets'); }}>
+        <div
+          className="hero-cockpit"
+          onClick={() => onJump('markets')}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onJump('markets');
+            }
+          }}
+        >
           <div className="hero-cockpit-head">
             <div>
               <span className="eyebrow">MARKET PENDULUM · {globalSnap.meta.ashare_trade_date}</span>
@@ -595,7 +617,18 @@ export function OverviewTab({
           <div className={`lead-split-grid ${rightPicks.length ? '' : 'is-single'}`}>
             {/* Primary Column: Lead Story + 2 Balanced Sub-stories */}
             <div className="lead-primary-col">
-              <article className="lead-story" onClick={() => onOpenNews(leadPick)}>
+              <article
+                className="lead-story"
+                role="button"
+                tabIndex={0}
+                onClick={() => onOpenNews(leadPick)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenNews(leadPick);
+                  }
+                }}
+              >
                 {leadPick.thumbnail && (
                   <div className="story-thumb">
                     <img src={leadPick.thumbnail} alt={leadPick.title_zh || leadPick.title} loading="lazy" />
@@ -641,7 +674,19 @@ export function OverviewTab({
                   {leftSubPicks.map((it, idx) => {
                     const tp = topicMap.get(it.topic);
                     return (
-                      <article key={it.id} className="lead-sub-card" onClick={() => onOpenNews(it)}>
+                      <article
+                        key={it.id}
+                        className="lead-sub-card"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onOpenNews(it)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onOpenNews(it);
+                          }
+                        }}
+                      >
                         <div className="story-eyebrow-row">
                           <span className="sec-story-idx mono">{String(idx + 2).padStart(2, '0')}</span>
                           <span>{platformLabel(it.platform)}</span>
@@ -672,7 +717,19 @@ export function OverviewTab({
                   const tp = topicMap.get(it.topic);
                   const pts = it.engagement?.points || it.engagement?.likes;
                   return (
-                    <article key={it.id} className="sec-story" onClick={() => onOpenNews(it)}>
+                    <article
+                      key={it.id}
+                      className="sec-story"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onOpenNews(it)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenNews(it);
+                        }
+                      }}
+                    >
                       <span className="sec-story-idx mono">{String(idx + 4).padStart(2, '0')}</span>
                       <div className="sec-story-body">
                         <div className="story-eyebrow-row">
@@ -728,7 +785,7 @@ export function OverviewTab({
         <button type="button" className="index-col" onClick={() => onJump('stocks')}>
           <span className="index-num mono">01</span>
           <h3>公司与价值库</h3>
-          <p>150 家 A 股蓝筹、白马、硬科技与港股独角兽：四维大白话体检、5 年估值通道与 8 期财报。</p>
+          <p>{globalSnap.stocks.length} 家 A 股蓝筹、白马、硬科技与港股独角兽：四维大白话体检、5 年估值通道与 8 期财报。</p>
           <span className="link-arrow">查看公司库 →</span>
         </button>
         <button type="button" className="index-col" onClick={() => onJump('books')}>

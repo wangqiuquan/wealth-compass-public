@@ -10,25 +10,33 @@ export function inSession(now = Date.now()) {
 
 // One in-flight request per subscription. Always take an initial sample, including after hours.
 export function useFeed(key: string, seconds: number, enabled: boolean,
-  load: (current: () => boolean) => Promise<void | false>, marketOnly = true) {
+  load: (current: () => boolean, signal: AbortSignal) => Promise<void | false>, marketOnly = true) {
   const latest = useRef(load);
   latest.current = load;
   useEffect(() => {
     let live = true, busy = false;
     let timer: number;
     let failures = 0;
+    const ctrl = new AbortController();
+    const isCurrent = () => live && !ctrl.signal.aborted;
     const run = async (force: boolean) => {
-      if (!live || busy) return;
+      if (!isCurrent() || busy) return;
       window.clearTimeout(timer);
       const active = !marketOnly || inSession();
       const start = Date.now();
       if (force || (active && !document.hidden)) {
         busy = true;
-        try { failures = (await latest.current(() => live)) === false ? failures+1 : 0; }
-        catch (err) { failures++; if (live) console.warn('更新失败', err); }
+        try { failures = (await latest.current(isCurrent, ctrl.signal)) === false ? failures+1 : 0; }
+        catch (err) {
+          if ((err as { name?: string })?.name === 'AbortError' || ctrl.signal.aborted) {
+            return;
+          }
+          failures++;
+          if (live) console.warn('更新失败', err);
+        }
         finally { busy = false; }
       }
-      if (live && enabled && !document.hidden) {
+      if (isCurrent() && enabled && !document.hidden) {
         timer = window.setTimeout(() => void run(false),
           active ? Math.max(1000, seconds * 1000 * 2**Math.min(failures,3) - (Date.now() - start)) : 30000);
       }
@@ -41,6 +49,7 @@ export function useFeed(key: string, seconds: number, enabled: boolean,
     void run(true);
     return () => {
       live = false;
+      ctrl.abort();
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', resume);
@@ -82,6 +91,24 @@ export function mergeBars(history: KlineBar[], tail: KlineBar[]) {
   // The first bar of a short refresh window has no predecessor in the response.
   const pctChg = Math.abs(prev)>1e-6 ? (tail[0].close-prev)/Math.abs(prev) : 0;
   return prefix.concat({...tail[0],pctChg},tail.slice(1));
+}
+
+// Detect price discrepancy on historical overlapping bars (cross-source switch or overnight ex-dividend).
+// Excludes the very latest bar so normal intraday ticks do not trigger full reloads.
+export function hasOverlapDrift(history: KlineBar[], tail: KlineBar[], threshold = 0.005): boolean {
+  if (!history.length || tail.length < 2) return false;
+  const histByTime = new Map<string | number, KlineBar>();
+  for (const b of history) histByTime.set(b.time, b);
+  for (let i = 0; i < tail.length - 1; i++) {
+    const tBar = tail[i];
+    const hBar = histByTime.get(tBar.time);
+    if (!hBar) continue;
+    const base = Math.max(Math.abs(hBar.close), 1e-6);
+    if (Math.abs(hBar.close) > 1e-6 && Math.abs(tBar.close - hBar.close) / base > threshold) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // If history is unavailable, a verified daily quote can still show one unadjusted session.

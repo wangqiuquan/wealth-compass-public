@@ -37,20 +37,54 @@ jobs:
           python3 - <<'PY'
           import json, os
           from datetime import datetime, timezone, timedelta
+
           now = datetime.now(timezone.utc)
-          targets = [now.replace(hour=h, minute=m, second=0, microsecond=0) for h,m in [(0,0),(9,30),(13,0)]]
-          due = max(t for t in targets if t <= now)
-          def recent(name):
+          targets = [now.replace(hour=h, minute=m, second=0, microsecond=0) for h, m in [(0, 0), (9, 30), (13, 0)]]
+          due_candidates = [t for t in targets if t <= now]
+          due = max(due_candidates) if due_candidates else targets[-1] - timedelta(days=1)
+
+          def recent(path):
               try:
-                  with open(f'public/data/{name}-snapshot.json') as f:
-                      stamp = datetime.fromisoformat(json.load(f)['meta']['generated_at'])
+                  with open(path, encoding='utf-8') as f:
+                      stamp = datetime.fromisoformat(json.load(f)['meta']['generated_at'].replace('Z', '+00:00'))
+                  if stamp.tzinfo is None:
+                      stamp = stamp.replace(tzinfo=timezone.utc)
                   return due <= stamp <= now + timedelta(minutes=1)
               except (ValueError, KeyError, OSError, TypeError):
                   return False
-          skip = os.environ['SCHEDULED'] == 'true' and all(map(recent, ['global','news']))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              print('needed=' + str(not skip).lower(), file=f)
-          print(f'{now.isoformat()} due={due.isoformat()} skip={skip}')
+
+          def etf_recent(path):
+              try:
+                  with open(path, encoding='utf-8') as f:
+                      meta = json.load(f)['meta']
+                  if int(meta.get('cached_count') or 0) < int(meta.get('target_count') or 30):
+                      return False
+                  stamp = datetime.fromisoformat(meta['generated_at'].replace('Z', '+00:00'))
+                  if stamp.tzinfo is None:
+                      stamp = stamp.replace(tzinfo=timezone.utc)
+                  return (now - stamp) < timedelta(days=7)
+              except (ValueError, KeyError, OSError, TypeError):
+                  return False
+
+          if os.environ['SCHEDULED'] != 'true':
+              need_global = need_news = need_ths = need_etf = True
+          else:
+              need_global = not recent('public/data/global-snapshot.json')
+              need_news = not recent('public/data/news-snapshot.json')
+              need_ths = not recent('public/data/ths-pulse.json')
+              need_etf = not etf_recent('public/data/etf-profiles.json')
+
+          any_needed = any((need_global, need_news, need_ths, need_etf))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              print(f'need_global={str(need_global).lower()}', file=f)
+              print(f'need_news={str(need_news).lower()}', file=f)
+              print(f'need_ths={str(need_ths).lower()}', file=f)
+              print(f'need_etf={str(need_etf).lower()}', file=f)
+              print(f'needed={str(any_needed).lower()}', file=f)
+          print(
+              f'{now.isoformat()} due={due.isoformat()} '
+              f'need_global={need_global} need_news={need_news} need_ths={need_ths} need_etf={need_etf}'
+          )
           PY
 
       - name: Set up Python 3.11
@@ -68,26 +102,25 @@ jobs:
       - name: Update global markets & dual thermometers
         id: markets
         continue-on-error: true
-        if: steps.freshness.outputs.needed == 'true'
+        if: steps.freshness.outputs.need_global == 'true'
         run: python scripts/update_global.py
 
       - name: Update multi-platform finance news & translate
         id: news
         continue-on-error: true
-        if: steps.freshness.outputs.needed == 'true'
+        if: steps.freshness.outputs.need_news == 'true'
         env:
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
           RSSHUB_BASE_URL: ${{ secrets.RSSHUB_BASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
         run: python scripts/update_news.py
 
       - name: Update THS Fuyao A-share pulse (limit-up / dragon-tiger / hot / topics)
         id: ths_pulse
         continue-on-error: true
-        if: steps.freshness.outputs.needed == 'true'
+        if: steps.freshness.outputs.need_ths == 'true'
         env:
           HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
         run: python scripts/update_ths_pulse.py
@@ -95,7 +128,7 @@ jobs:
       - name: Update THS Fuyao 30-ETF penetrating profiles
         id: etf_profiles
         continue-on-error: true
-        if: steps.freshness.outputs.needed == 'true'
+        if: steps.freshness.outputs.need_etf == 'true'
         env:
           HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
         run: python scripts/update_etf_profiles.py
@@ -103,29 +136,83 @@ jobs:
       - name: Commit updated snapshots if changed
         if: steps.freshness.outputs.needed == 'true'
         run: |
-          # Stage only output from collectors that finished successfully.
-          if [ "${{ steps.news.outcome }}" = "success" ]; then
-            git add -A public/data/news-snapshot.json public/data/articles
+          STAGE="${RUNNER_TEMP}/wc-snapshots"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          HAS_NEWS=0
+          HAS_GLOBAL=0
+          HAS_THS=0
+          HAS_ETF=0
+
+          if [ "${{ steps.news.outcome }}" = "success" ] && [ -f public/data/news-snapshot.json ]; then
+            cp public/data/news-snapshot.json "$STAGE/news-snapshot.json"
+            if [ -d public/data/articles ]; then
+              cp -r public/data/articles "$STAGE/articles"
+            fi
+            HAS_NEWS=1
           fi
-          if [ "${{ steps.markets.outcome }}" = "success" ]; then
-            git add public/data/global-snapshot.json
+          if [ "${{ steps.markets.outcome }}" = "success" ] && [ -f public/data/global-snapshot.json ]; then
+            cp public/data/global-snapshot.json "$STAGE/global-snapshot.json"
+            HAS_GLOBAL=1
           fi
           if [ "${{ steps.ths_pulse.outcome }}" = "success" ] && [ -f public/data/ths-pulse.json ]; then
-            git add public/data/ths-pulse.json
+            cp public/data/ths-pulse.json "$STAGE/ths-pulse.json"
+            HAS_THS=1
           fi
           if [ "${{ steps.etf_profiles.outcome }}" = "success" ] && [ -f public/data/etf-profiles.json ]; then
-            git add public/data/etf-profiles.json
+            cp public/data/etf-profiles.json "$STAGE/etf-profiles.json"
+            HAS_ETF=1
           fi
-          if git diff --cached --quiet; then
-            echo "Snapshots unchanged; nothing to commit."
+
+          if [ "$HAS_NEWS" -eq 0 ] && [ "$HAS_GLOBAL" -eq 0 ] && [ "$HAS_THS" -eq 0 ] && [ "$HAS_ETF" -eq 0 ]; then
+            echo "No successful collector outputs to publish."
             exit 0
           fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          DATE_STR=$(python -c "import json; print(json.load(open('public/data/global-snapshot.json'))['meta']['latest_date'])")
-          git commit -m "data: update wealth compass snapshots (${DATE_STR})"
-          git pull --rebase origin main
-          git push origin HEAD:main
+
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            mkdir -p public/data
+
+            if [ "$HAS_NEWS" -eq 1 ]; then
+              cp "$STAGE/news-snapshot.json" public/data/news-snapshot.json
+              if [ -d "$STAGE/articles" ]; then
+                rm -rf public/data/articles
+                cp -r "$STAGE/articles" public/data/articles
+              fi
+              git add -A public/data/news-snapshot.json public/data/articles
+            fi
+            if [ "$HAS_GLOBAL" -eq 1 ]; then
+              cp "$STAGE/global-snapshot.json" public/data/global-snapshot.json
+              git add public/data/global-snapshot.json
+            fi
+            if [ "$HAS_THS" -eq 1 ]; then
+              cp "$STAGE/ths-pulse.json" public/data/ths-pulse.json
+              git add public/data/ths-pulse.json
+            fi
+            if [ "$HAS_ETF" -eq 1 ]; then
+              cp "$STAGE/etf-profiles.json" public/data/etf-profiles.json
+              git add public/data/etf-profiles.json
+            fi
+
+            if git diff --cached --quiet; then
+              echo "Snapshots unchanged; nothing to commit."
+              exit 0
+            fi
+
+            DATE_STR=$(python3 -c "import json,pathlib; p=pathlib.Path('public/data/global-snapshot.json'); print(json.loads(p.read_text(encoding='utf-8'))['meta']['latest_date'] if p.exists() else 'unknown')")
+            git commit -m "data: update wealth compass snapshots (${DATE_STR})"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push conflict on attempt ${attempt}; retrying after resetting onto latest origin/main..."
+            sleep 2
+          done
+          echo "::error::Failed to push updated snapshots after 3 attempts."
+          exit 1
 
       - name: Report partial update
         if: steps.markets.outcome == 'failure' || steps.news.outcome == 'failure' || steps.ths_pulse.outcome == 'failure' || steps.etf_profiles.outcome == 'failure'

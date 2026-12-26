@@ -12,6 +12,7 @@ import type { EtfMetrics, TechnicalDiagnosis } from './analysis';
 import type { LiveQuote } from './eastmoney';
 
 import { evaluateFacts, interpret, type Facts } from './research';
+import { classifyEtfMarket, getFiscalAnnMult } from './analysis';
 export type VerdictTone = 'bull' | 'lean' | 'neutral' | 'avoid';
 
 export interface RedFlagItem {
@@ -114,14 +115,6 @@ export const MASTER_STYLES: { key: MasterStylePref; label: string; short: string
 
 function clamp(v: number, lo = 0, hi = 100): number {
   return Math.max(lo, Math.min(hi, Math.round(v)));
-}
-
-function getAnnMult(reportDate?: string): number {
-  const md = reportDate?.slice(5, 10) || '';
-  if (md === '03-31') return 4;
-  if (md === '06-30') return 2;
-  if (md === '09-30') return 4 / 3;
-  return 1;
 }
 
 function parseCn10yPct(cn10yRaw?: number | null): number | null {
@@ -229,8 +222,8 @@ export function buildDeepHealth(args: {
   const isFinancial = /银行|保险|证券|金融/.test(sector);
   const cn10yPct = parseCn10yPct(cn10y);
 
-  const annMult = getAnnMult(latestFin?.report_date);
-  const cfMult = getAnnMult(latestCf?.report_date);
+  const annMult = getFiscalAnnMult(latestFin?.report_date, latestFin?.period, quote.code, financials);
+  const cfMult = getFiscalAnnMult(latestCf?.report_date, latestCf?.period, quote.code, financials);
 
   const annRoic = latestFin?.roic !== null && latestFin?.roic !== undefined ? latestFin.roic * annMult : null;
   const latestOcfYi = latestCf?.ocf_yi ?? latestFin?.ocf_yi ?? null;
@@ -253,7 +246,9 @@ export function buildDeepHealth(args: {
     deductProfitYi !== null && profitYi !== null && profitYi > 0 ? deductProfitYi / profitYi : null;
 
   const ncoToProfit =
-    latestFin?.ocf_to_profit !== null && latestFin?.ocf_to_profit !== undefined
+    profitYi !== null && profitYi <= 0
+      ? null
+      : latestFin?.ocf_to_profit !== null && latestFin?.ocf_to_profit !== undefined
       ? latestFin.ocf_to_profit
       : latestOcfYi !== null && profitYi !== null && profitYi > 0
       ? latestOcfYi / profitYi
@@ -265,11 +260,32 @@ export function buildDeepHealth(args: {
   const arDays = latestFin?.ar_days ?? null;
   const invDays = latestFin?.inv_days ?? null;
 
-  // TTM cash dividend calculation
+  // TTM cash dividend calculation: sort by ex_date desc, dedup same report period, avoid 365-day double-count/drop-to-zero
   const nowMs = args.asOf ?? Date.now();
-  const validDivs = dividends.filter(d => d.ex_date && Date.parse(d.ex_date) <= nowMs);
-  const ttmDiv10 = validDivs.filter(d => Date.parse(d.ex_date!) > nowMs-365*86400000)
-    .reduce((sum,d)=>sum+d.pretax_rmb_per_10,0);
+  const seenDivKeys = new Set<string>();
+  const validDivs = dividends
+    .filter((d) => d.ex_date && Number.isFinite(Date.parse(d.ex_date)) && Date.parse(d.ex_date) <= nowMs && d.pretax_rmb_per_10 > 0)
+    .sort((a, b) => Date.parse(b.ex_date!) - Date.parse(a.ex_date!))
+    .filter((d) => {
+      const k = `${d.report_date}|${d.ex_date}|${d.pretax_rmb_per_10}`;
+      if (seenDivKeys.has(k)) return false;
+      seenDivKeys.add(k);
+      return true;
+    });
+  // Keep latest implemented payout per report period suffix (e.g. -12-31 annual, -06-30 interim) within 400 days
+  const ttmBySuffix = new Map<string, StockDividendRow>();
+  for (const d of validDivs) {
+    const ageDays = (nowMs - Date.parse(d.ex_date!)) / 86400000;
+    if (ageDays > 400) break;
+    const suffix = d.report_date && d.report_date.length >= 10 ? d.report_date.slice(5, 10) : d.ex_date!.slice(0, 4);
+    if (!ttmBySuffix.has(suffix)) {
+      // Only include shifted annual/interim payouts older than 365d if no newer payout exists for that slot
+      if (ageDays <= 365 || !ttmBySuffix.size) {
+        ttmBySuffix.set(suffix, d);
+      }
+    }
+  }
+  const ttmDiv10 = Array.from(ttmBySuffix.values()).reduce((sum, d) => sum + d.pretax_rmb_per_10, 0);
   const ttmDivPerShare = ttmDiv10 / 10;
   const ttmDivYield = quote.price > 0 ? ttmDivPerShare / quote.price : 0;
   const divVsBondMultiple = cn10yPct !== null && cn10yPct > 0 ? (ttmDivYield * 100) / cn10yPct : null;
@@ -377,7 +393,13 @@ export function buildDeepHealth(args: {
       });
     }
     const debt = latestFin?.debt_ratio ?? null;
-    if (debt !== null && debt >= 0.68 && (quickRatio === null || quickRatio < 0.8)) {
+    if (debt !== null && debt >= 1) {
+      redFlags.push({
+        level: 'danger',
+        title: '资不抵债风险',
+        detail: `资产负债率达 ${(debt * 100).toFixed(1)}%（≥100%），总负债已覆盖或超过总资产，需高度警惕偿付及重组风险。`,
+      });
+    } else if (debt !== null && debt >= 0.68 && (quickRatio === null || quickRatio < 0.8)) {
       redFlags.push({
         level: 'danger',
         title: '高负债叠加低速动偿债压力',
@@ -390,6 +412,13 @@ export function buildDeepHealth(args: {
         detail: `非金融企业资产负债率 ${(debt * 100).toFixed(1)}%，利率波动或行业下行期利润弹性偏大。`,
       });
     }
+  }
+  if (quote.pbMrq !== null && quote.pbMrq <= 0) {
+    redFlags.push({
+      level: 'danger',
+      title: '净资产为负或市净率失效',
+      detail: `当前 PB 为 ${quote.pbMrq.toFixed(2)}，归属净资产可能为负（资不抵债），传统 PB 估值锚失效。`,
+    });
   }
 
   if (
@@ -407,12 +436,14 @@ export function buildDeepHealth(args: {
     });
   }
 
-  if (dividends.length === 0 || (yearsSinceDiv !== null && yearsSinceDiv >= 2)) {
+  if (validDivs.length === 0 || (yearsSinceDiv !== null && yearsSinceDiv >= 2)) {
     redFlags.push({
       level: 'warn',
-      title: dividends.length === 0 ? '缺乏现金分红记录' : '近两年未实施现金分红',
+      title: validDivs.length === 0 ? '缺乏已实施现金分红记录' : '近两年未实施现金分红',
       detail: lastDivYear
-        ? `最近一次现金分红停留在 ${lastDivYear} 年报，长期股东回报缺乏股息缓冲。`
+        ? `最近一次现金分红除权实施于 ${lastDivYear} 年，长期股东回报缺乏股息缓冲。`
+        : dividends.length > 0
+        ? '仅查到未实施预案，暂无已除权落地的现金分红记录。'
         : '近期未查到现金分红记录，需更依赖资本利得与内生增长。',
     });
   }
@@ -548,8 +579,12 @@ export function evaluateStockMasters(args: {
   stylePref: MasterStylePref;
 }): MasterReport {
   const {quote:q, financials:[f],deep,techDiag:t}=args;
+  const peOk = q.peTtm !== null && q.peTtm > 0 && args.pe5yPct != null;
+  const pbOk = q.pbMrq !== null && q.pbMrq > 0 && args.pb5yPct != null;
+  const rank = peOk ? args.pe5yPct : pbOk ? args.pb5yPct : null;
+  const rankType = peOk ? '五年 PE' : pbOk ? '五年 PB' : '五年估值';
   return reportFor({price:q.price,pe:q.peTtm,pb:q.pbMrq,roe:args.annRoe,reportDate:f?.report_date,
-    rank:args.pe5yPct??args.pb5yPct,rankType:args.pe5yPct!=null?'五年 PE':'五年 PB',
+    rank,rankType,
     sales:f?.revenue_yoy,profit:f?.profit_yoy,debt:f?.debt_ratio,cash:deep.ncoToProfit,
     ma20:t.ma20,vol:t.volAnn,cycle:args.thermometerTemp,financial:deep.isFinancial},args.stylePref,'stock');
 }
@@ -563,8 +598,11 @@ export function evaluateEtfMasters(args: {
   cn10y?: number | null;
   stylePref: MasterStylePref;
 }): MasterReport {
+  const market = classifyEtfMarket(args.quote.code, args.quote.name, args.matchedIndex);
+  const cycle = market === 'cn' ? args.thermometerTemp : null;
   return reportFor({price:args.quote.price,etf:true,premium:args.etfMetrics.premiumRate,rank:args.matchedIndex?.pe_pct,
-    rankType:'指数 PE',ma20:args.techDiag.ma20,vol:args.techDiag.volAnn,cycle:args.thermometerTemp},args.stylePref,'etf');
+    rankType:args.matchedIndex ? `${args.matchedIndex.name} PE` : '指数 PE',
+    ma20:args.techDiag.ma20,vol:args.techDiag.volAnn,cycle},args.stylePref,'etf');
 }
 
 export function evaluateCuratedStockMasters(
@@ -573,8 +611,15 @@ export function evaluateCuratedStockMasters(
   stylePref: MasterStylePref,
 ): MasterReport {
   const f = stock.financials[0];
-  return reportFor({price:stock.price,roe:stock.ann_roe,pe:stock.pe_ttm,pb:stock.pb_mrq,
-    rank:stock.pe_5y_pct??stock.pb_5y_pct,rankType:stock.pe_5y_pct!=null?'五年 PE':'五年 PB',
-    sales:f?.revenue_yoy,profit:f?.profit_yoy,debt:f?.debt_ratio,sector:stock.sector,
+  const peOk = stock.pe_ttm !== null && stock.pe_ttm > 0 && stock.pe_5y_pct != null;
+  const pbOk = stock.pb_mrq !== null && stock.pb_mrq > 0 && stock.pb_5y_pct != null;
+  const rank = peOk ? stock.pe_5y_pct : pbOk ? stock.pb_5y_pct : null;
+  const rankType = peOk ? '五年 PE' : pbOk ? '五年 PB' : '五年估值';
+  const annRoe = f ? (f.roe !== null ? f.roe * getFiscalAnnMult(f.report_date, f.period, stock.code, stock.financials) : stock.ann_roe) : stock.ann_roe;
+  const profitYi = f?.profit_yi ?? null;
+  const cash = profitYi !== null && profitYi <= 0 ? null : f?.ocf_to_profit;
+  return reportFor({price:stock.price,roe:annRoe,pe:stock.pe_ttm,pb:stock.pb_mrq,
+    rank,rankType,
+    sales:f?.revenue_yoy,profit:f?.profit_yoy,debt:f?.debt_ratio,cash,sector:stock.sector,
     cycle:stock.exch==='HK'?null:globalSnap.thermometer.temperature},stylePref,'curated_lite');
 }

@@ -130,7 +130,7 @@ function calcAtr(bars: SmcBar[], period = 200): number[] {
     const pc = bars[i - 1].close;
     tr[i] = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
   }
-  const effP = Math.min(period, Math.max(14, n));
+  const effP = Math.max(1, period);
   let sum = 0;
   for (let i = 0; i < n; i++) {
     if (i < effP) {
@@ -176,7 +176,8 @@ export function computeSmc(bars: SmcBar[], cfg: SmcConfig): SmcOutput {
     parsedLows[i] = isHighVol ? bars[i].high : bars[i].low;
   }
 
-  const swingLen = Math.max(5, Math.min(cfg.swingLength || 50, Math.floor(n / 2)));
+  // Use fixed configured lengths so replay bars never repaint as total bar count grows.
+  const swingLen = Math.max(5, cfg.swingLength || 50);
   const internalLen = Math.max(3, Math.min(cfg.internalLength || 5, swingLen - 1));
   const eqhlLen = 3;
 
@@ -224,10 +225,12 @@ export function computeSmc(bars: SmcBar[], cfg: SmcConfig): SmcOutput {
       }
     }
     const list = isInternal ? internalOBs : swingOBs;
+    const rawH = bars[parsedIdx].high;
+    const rawL = bars[parsedIdx].low;
     list.unshift({
       barIdx: parsedIdx,
-      top: parsedHighs[parsedIdx],
-      bottom: parsedLows[parsedIdx],
+      top: Math.max(rawH, rawL),
+      bottom: Math.min(rawH, rawL),
       bias,
       isInternal,
     });
@@ -398,7 +401,7 @@ export function computeSmc(bars: SmcBar[], cfg: SmcConfig): SmcOutput {
     if (i >= 2) {
       const last = bars[i - 1];
       const prev2 = bars[i - 2];
-      const deltaPct = last.open > 0 ? (last.close - last.open) / last.open : 0;
+      const deltaPct = Math.abs(last.open) > 1e-6 ? (last.close - last.open) / Math.abs(last.open) : 0;
       cumAbsDeltaPct += Math.abs(deltaPct);
       const thresh = (cumAbsDeltaPct / i) * 1.4;
       if (b.low > prev2.high && last.close > prev2.high && deltaPct > thresh) {
@@ -450,7 +453,7 @@ export function computeSmc(bars: SmcBar[], cfg: SmcConfig): SmcOutput {
   const bullOB = swingOBs.find((o) => o.bias === 1 && o.top <= lastClose * 1.02) || swingOBs.find((o) => o.bias === 1);
   const bearOB = swingOBs.find((o) => o.bias === -1 && o.bottom >= lastClose * 0.98) || swingOBs.find((o) => o.bias === -1);
   const distStr = (target: number) => {
-    const pct = lastClose > 0 ? (target / lastClose - 1) * 100 : 0;
+    const pct = Math.abs(lastClose) > 1e-6 ? ((target - lastClose) / Math.abs(lastClose)) * 100 : 0;
     return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
   };
   const nearestBullOB = bullOB ? `${bullOB.bottom.toFixed(dec)} – ${bullOB.top.toFixed(dec)}（${distStr(bullOB.top)}）` : null;

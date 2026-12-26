@@ -1,22 +1,36 @@
 import {version} from '../package.json';
 import { useFeed } from './services/live';
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { BookStatus, GlobalSnapshot, MasterStylePref, NewsItem, NewsSnapshot, SavedDrawing, SmcPrefs, ThsPulseSnapshot, UserState, WatchItem } from './types';
 import { fetchThsPulse } from './services/fuyaoProxy';
 import { chgClass, fmtPct, fmtPrice, formatTimeShort, toneColor } from './format';
 import { loadUserState, markStreakToday, saveUserState } from './storage';
 import { fetchLiveGlobalIndices, inferIsEtf, inferSecid } from './services/eastmoney';
-import { MASTERS_LIBRARY, libraryArticleToReaderData } from './data/mastersLibrary';
 import { OverviewTab } from './components/OverviewTab';
-import { ChartTerminalTab } from './components/ChartTerminalTab';
-import { NewsHubTab } from './components/NewsHubTab';
-import { GlobalMarketsTab } from './components/GlobalMarketsTab';
-import { CompaniesTab } from './components/CompaniesTab';
-import { BooksTab } from './components/BooksTab';
-import { ToolsAcademyTab } from './components/ToolsAcademyTab';
-import { ReaderDrawer } from './components/ReaderDrawer';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
+const ChartTerminalTab = lazy(() =>
+  import('./components/ChartTerminalTab').then((m) => ({ default: m.ChartTerminalTab })),
+);
 const ProChartTab = lazy(() => import('./components/ProChartTab'));
+const NewsHubTab = lazy(() =>
+  import('./components/NewsHubTab').then((m) => ({ default: m.NewsHubTab })),
+);
+const GlobalMarketsTab = lazy(() =>
+  import('./components/GlobalMarketsTab').then((m) => ({ default: m.GlobalMarketsTab })),
+);
+const CompaniesTab = lazy(() =>
+  import('./components/CompaniesTab').then((m) => ({ default: m.CompaniesTab })),
+);
+const BooksTab = lazy(() =>
+  import('./components/BooksTab').then((m) => ({ default: m.BooksTab })),
+);
+const ToolsAcademyTab = lazy(() =>
+  import('./components/ToolsAcademyTab').then((m) => ({ default: m.ToolsAcademyTab })),
+);
+const ReaderDrawer = lazy(() =>
+  import('./components/ReaderDrawer').then((m) => ({ default: m.ReaderDrawer })),
+);
 
 export type TabKey = 'overview' | 'chart' | 'pro' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
 
@@ -57,7 +71,7 @@ const TICKER_SPEC: { id: string; label: string; isRate?: boolean }[] = [
 function useSnapshot<T extends GlobalSnapshot | NewsSnapshot>(kind:'global'|'news', retry:number) {
   const [snapshot,setSnapshot] = useState<T | null>(null);
   const [failed,setFailed] = useState(false);
-  useFeed(kind+'/'+retry, failed ? 60 : 600, true, async current => {
+  useFeed(kind+'/'+retry, 600, true, async current => {
     const controller = new AbortController();
     const timer = window.setTimeout(()=>controller.abort(),12000);
     try {
@@ -75,6 +89,7 @@ function useSnapshot<T extends GlobalSnapshot | NewsSnapshot>(kind:'global'|'new
       }
     } catch {
       if (current()) setFailed(true);
+      return false;
     } finally { clearTimeout(timer); }
   },false);
   return {snapshot,failed};
@@ -100,12 +115,20 @@ export default function App() {
   const [indexRead,setIndexRead] = useState('');
   const [indexFailed,setIndexFailed] = useState(false);
   useFeed('world/'+retry,45,true,async current=>{
-    const next = await fetchLiveGlobalIndices();
-    if (!current()) return;
-    setIndexFailed(!Object.keys(next).length);
-    if (Object.keys(next).length) {
-      setIndices(next);
-      setIndexRead(new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}));
+    try {
+      const next = await fetchLiveGlobalIndices();
+      if (!current()) return;
+      const hasData = Object.keys(next).length > 0;
+      setIndexFailed(!hasData);
+      if (hasData) {
+        setIndices(next);
+        setIndexRead(new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}));
+      } else {
+        return false;
+      }
+    } catch {
+      if (current()) setIndexFailed(true);
+      return false;
     }
   },false);
   const globalSnap = useMemo(()=>market && ({
@@ -117,6 +140,8 @@ export default function App() {
     })
   }),[market,indices]);
   const [state, setState] = useState<UserState>(() => loadUserState());
+  const watchlistRef = useRef<WatchItem[]>(state.chartWatchlist);
+  watchlistRef.current = state.chartWatchlist;
   const [thsPulse, setThsPulse] = useState<ThsPulseSnapshot | null>(null);
   const [activeNews, setActiveNews] = useState<NewsItem | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -135,8 +160,14 @@ export default function App() {
       setActiveNews(null);
       setTab(parsed.tab);
       if ((parsed.tab === 'chart' || parsed.tab === 'pro') && parsed.code) {
-        const { exch, secid } = inferSecid(parsed.code);
-        setChartTarget({ code: parsed.code, name: parsed.code, secid, exch, isEtf: inferIsEtf(parsed.code) });
+        const nextCode = parsed.code;
+        setChartTarget((prev) => {
+          if (prev && prev.code === nextCode) return prev;
+          const matched = watchlistRef.current.find((w) => w.code === nextCode);
+          if (matched) return matched;
+          const { exch, secid } = inferSecid(nextCode);
+          return { code: nextCode, name: nextCode, secid, exch, isEtf: inferIsEtf(nextCode) };
+        });
       }
     };
     window.addEventListener('hashchange', onHash);
@@ -144,7 +175,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    saveUserState(state);
+    const res = saveUserState(state) as { ok?: boolean; quotaExceeded?: boolean } | void;
+    if (res && res.quotaExceeded) {
+      setToast('本地存储空间已满，部分内容未能保存，请导出或清理旧剪藏');
+    }
   }, [state]);
 
   useEffect(() => {
@@ -282,13 +316,6 @@ export default function App() {
   const setMasterStyle = (pref: MasterStylePref) =>
     setState((s) => ({ ...s, masterStylePref: pref }));
 
-  const activePreloadedFull = useMemo(() => {
-    if (!activeNews || !activeNews.id.startsWith('lib-')) return null;
-    const rawId = activeNews.id.slice(4);
-    const matched = MASTERS_LIBRARY.find((a) => a.id === rawId);
-    return matched ? libraryArticleToReaderData(matched).full : null;
-  }, [activeNews]);
-
   const tickerItems = useMemo(() => {
     if (!globalSnap) return [];
     const byId = new Map(globalSnap.global_assets.map((a) => [a.id, a]));
@@ -303,7 +330,7 @@ export default function App() {
           ? (indexFailed ? '上次读取 ' : '读取 ')+indexRead : '快照 '+a.date,
       };
     }).filter((x): x is NonNullable<typeof x> => Boolean(x));
-  }, [globalSnap]);
+  }, [globalSnap, indices, indexFailed, indexRead]);
 
   return (
     <div className="app-shell">
@@ -394,7 +421,8 @@ export default function App() {
           (tab==='news' && !newsSnap && !newsError)) && <div className="state-box">正在读取快照…</div>}
         {tab==='markets' && globalSnap && <div className="feed-note">市场快照 {formatTimeShort(globalSnap.meta.generated_at)}
           {indexRead && ' · 部分指数读取于 '+indexRead+'（北京）'} · 各市场按当地交易日更新</div>}
-        <>
+        <ErrorBoundary scope="tab" resetKey={tab}>
+          <Suspense fallback={<div className="state-box">正在加载模块…</div>}>
             {tab === 'overview' && globalSnap && (
               <OverviewTab
                 globalSnap={globalSnap}
@@ -425,26 +453,24 @@ export default function App() {
               />
             )}
             {tab === 'pro' && (
-              <Suspense fallback={<div className="state-box">正在加载专业看盘终端（KLineChart + SMC）…</div>}>
-                <ProChartTab
-                  globalSnap={globalSnap}
-                  initialTarget={chartTarget}
-                  watchlist={state.chartWatchlist}
-                  darkMode={state.proDark}
-                  drawingsBySecid={state.proDrawings}
-                  costLines={state.proCostLines}
-                  smcConfig={state.proSmcConfig}
-                  masterStyle={state.masterStylePref}
-                  onToggleDark={toggleProDark}
-                  onToggleWatch={toggleWatch}
-                  onSaveDrawings={saveDrawings}
-                  onSetCostLine={setCostLine}
-                  onUpdateSmcConfig={updateSmcConfig}
-                  onChangeMasterStyle={setMasterStyle}
-                  onOpenSimpleChart={openInChart}
-                  onToast={showToast}
-                />
-              </Suspense>
+              <ProChartTab
+                globalSnap={globalSnap}
+                initialTarget={chartTarget}
+                watchlist={state.chartWatchlist}
+                darkMode={state.proDark}
+                drawingsBySecid={state.proDrawings}
+                costLines={state.proCostLines}
+                smcConfig={state.proSmcConfig}
+                masterStyle={state.masterStylePref}
+                onToggleDark={toggleProDark}
+                onToggleWatch={toggleWatch}
+                onSaveDrawings={saveDrawings}
+                onSetCostLine={setCostLine}
+                onUpdateSmcConfig={updateSmcConfig}
+                onChangeMasterStyle={setMasterStyle}
+                onOpenSimpleChart={openInChart}
+                onToast={showToast}
+              />
             )}
             {tab === 'news' && (newsSnap || newsError) && (
               <NewsHubTab
@@ -488,7 +514,8 @@ export default function App() {
                 onJump={switchTab}
               />
             )}
-        </>
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       <footer className="site-footer">
@@ -511,19 +538,24 @@ export default function App() {
         </div>
       </footer>
 
-      <ReaderDrawer
-        item={activeNews}
-        topics={newsSnap?.topics || []}
-        isRead={activeNews ? state.readNewsIds.includes(activeNews.id) : false}
-        isFav={activeNews ? state.favNewsIds.includes(activeNews.id) : false}
-        note={activeNews ? state.notesById[activeNews.id] || '' : ''}
-        preloadedFull={activePreloadedFull}
-        onClose={() => setActiveNews(null)}
-        onToggleRead={toggleReadNews}
-        onToggleFav={toggleFavNews}
-        onChangeNote={updateNote}
-        onDeleteClip={deleteCustomClip}
-      />
+      {activeNews && (
+        <ErrorBoundary scope="drawer" resetKey={activeNews.id}>
+          <Suspense fallback={null}>
+            <ReaderDrawer
+              item={activeNews}
+              topics={newsSnap?.topics || []}
+              isRead={state.readNewsIds.includes(activeNews.id)}
+              isFav={state.favNewsIds.includes(activeNews.id)}
+              note={state.notesById[activeNews.id] || ''}
+              onClose={() => setActiveNews(null)}
+              onToggleRead={toggleReadNews}
+              onToggleFav={toggleFavNews}
+              onChangeNote={updateNote}
+              onDeleteClip={deleteCustomClip}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {toast && (
         <div className="toast-banner" role="status" aria-live="polite">

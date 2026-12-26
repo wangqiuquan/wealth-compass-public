@@ -17,6 +17,7 @@ export function ChartEvents({
 }) {
   const [events, setEvents] = useState<MarketEvent[]>();
   const [marks, setMarks] = useState<Cluster[]>([]);
+  const [plotWidth, setPlotWidth] = useState<number>(0);
   const [selected, select] = useState<Cluster>();
   useEffect(() => {
     let live = true;
@@ -53,6 +54,7 @@ export function ChartEvents({
         if (prev && x - prev.x < 26) prev.items.push(event);
         else clusters.push({ x, items: [event] });
       }
+      setPlotWidth(ts.width());
       setMarks(clusters);
       select(undefined);
     }
@@ -74,7 +76,7 @@ export function ChartEvents({
           <button
             key={i}
             className={'event-' + kinds}
-            style={{ left: Math.max(14, group.x) }}
+            style={{ left: Math.max(14, plotWidth > 40 ? Math.min(group.x, plotWidth - 20) : group.x) }}
             aria-label={kinds + ' ' + group.items[0].date}
             onMouseEnter={() => select(group)}
             onFocus={() => select(group)}

@@ -814,6 +814,53 @@ def fetch_hk_weekly_kline(client: httpx.Client, code: str, count: int = 260) -> 
     return out
 
 
+# Known non-calendar fiscal year-end months for HK stocks (default is 12 = calendar year).
+HK_FISCAL_YEAR_END_MONTH: dict[str, int] = {
+    "09988": 3,  # Alibaba Group fiscal year runs Apr 1 - Mar 31
+}
+
+
+def hk_roe_annualization_mult(
+    code: str,
+    report_date: str,
+    financials: list[dict[str, Any]] | None = None,
+) -> float:
+    """Compute ROE annualization factor respecting non-calendar HK fiscal years."""
+    if not report_date or len(report_date) < 7:
+        return 1.0
+    try:
+        month = int(report_date[5:7])
+    except ValueError:
+        return 1.0
+    if not (1 <= month <= 12):
+        return 1.0
+
+    fy_end_month = HK_FISCAL_YEAR_END_MONTH.get(str(code).strip())
+    if fy_end_month is None and financials and len(financials) >= 4:
+        # Infer fiscal year-end from sharpest cumulative revenue reset (>45% drop) between consecutive reports
+        for cur, prev in zip(financials, financials[1:]):
+            cur_rev = cur.get("revenue_yi")
+            prev_rev = prev.get("revenue_yi")
+            prev_rd = str(prev.get("report_date") or "")
+            if (
+                cur_rev is not None
+                and prev_rev is not None
+                and prev_rev > 0
+                and cur_rev < prev_rev * 0.55
+                and len(prev_rd) >= 7
+            ):
+                try:
+                    fy_end_month = int(prev_rd[5:7])
+                    break
+                except ValueError:
+                    pass
+    if fy_end_month is None:
+        fy_end_month = 12
+
+    months_covered = (month - fy_end_month - 1) % 12 + 1
+    return 12.0 / months_covered
+
+
 def parse_hk_financials(raw_rows: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in raw_rows[:limit]:
@@ -1161,8 +1208,7 @@ def build_hk_stock_entry(
     latest_fin = financials[0] if financials else None
     ann_roe = None
     if latest_fin and latest_fin["roe"] is not None:
-        md = latest_fin["report_date"][5:10]
-        mult = {"03-31": 4.0, "06-30": 2.0, "09-30": 4.0 / 3.0, "12-31": 1.0}.get(md, 1.0)
+        mult = hk_roe_annualization_mult(spec["code"], latest_fin["report_date"], financials)
         ann_roe = round(latest_fin["roe"] * mult, 4)
 
     tags: list[str] = ["港股独角兽"]

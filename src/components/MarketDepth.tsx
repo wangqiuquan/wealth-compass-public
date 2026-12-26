@@ -87,30 +87,69 @@ function Book({ quote }: { quote: LiveQuote | null }) {
     </>
   );
 }
+const FLOW_LRU_KEY = 'mingjing.flow.lru.v1';
+const FLOW_LRU_MAX = 20;
+
+type FlowSnapshot = { rows: Awaited<ReturnType<typeof fetchFlows>>; at: number };
+type FlowLruStore = { order: string[]; items: Record<string, FlowSnapshot> };
+
+function readFlowLru(): FlowLruStore {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(FLOW_LRU_KEY) ?? 'null');
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Array.isArray(parsed.order) &&
+      parsed.items &&
+      typeof parsed.items === 'object' &&
+      !Array.isArray(parsed.items)
+    ) {
+      return { order: parsed.order.filter((x: unknown): x is string => typeof x === 'string'), items: parsed.items };
+    }
+  } catch { /* Storage may be disabled or corrupt. */ }
+  return { order: [], items: {} };
+}
+
+function writeFlowLru(secid: string, snap: FlowSnapshot) {
+  try {
+    const store = readFlowLru();
+    const order = [...store.order.filter((k) => k !== secid), secid];
+    const items: Record<string, FlowSnapshot> = { ...store.items, [secid]: snap };
+    while (order.length > FLOW_LRU_MAX) {
+      const oldest = order.shift();
+      if (oldest) delete items[oldest];
+    }
+    sessionStorage.setItem(FLOW_LRU_KEY, JSON.stringify({ order, items }));
+  } catch { /* Storage may be disabled. */ }
+}
+
 function Flows({ secid, tick, quote }: { secid: string; tick: number; quote: LiveQuote | null }) {
-  type Snapshot = { rows: Awaited<ReturnType<typeof fetchFlows>>; at: number };
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshot, setSnapshot] = useState<FlowSnapshot>();
   const [cached, setCached] = useState(false);
   useEffect(() => {
     let live = true;
     if (tick < 0) return;
-    const key = 'mingjing.flow.' + secid;
     void fetchFlows(secid).then((rows) => {
       if (!live) return;
       const fresh = { rows, at: Date.now() };
       setCached(false);
       setSnapshot(fresh);
-      try {
-        if (rows.length) sessionStorage.setItem(key, JSON.stringify(fresh));
-        else {
-          const prior: Snapshot | null = JSON.parse(sessionStorage.getItem(key) ?? 'null');
-          if (prior && Array.isArray(prior.rows) && fresh.at >= prior.at && fresh.at - prior.at < 15 * 60000 &&
-              new Date(fresh.at+28800000).getUTCDate() === new Date(prior.at+28800000).getUTCDate()) {
-            setSnapshot(prior);
-            setCached(true);
-          }
+      if (rows.length) {
+        writeFlowLru(secid, fresh);
+      } else {
+        const prior = readFlowLru().items[secid];
+        if (
+          prior &&
+          Array.isArray(prior.rows) &&
+          fresh.at >= prior.at &&
+          fresh.at - prior.at < 15 * 60000 &&
+          new Date(fresh.at + 28800000).getUTCDate() === new Date(prior.at + 28800000).getUTCDate()
+        ) {
+          setSnapshot(prior);
+          setCached(true);
         }
-      } catch { /* Storage may be disabled. */ }
+      }
     });
     return () => {
       live = false;

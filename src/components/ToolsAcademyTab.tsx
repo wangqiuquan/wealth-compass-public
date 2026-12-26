@@ -139,6 +139,15 @@ function DcaCalculator() {
           const idx = Math.max(0, Math.min(calc.pts.length - 1, Math.round(t * (calc.pts.length - 1))));
           setHoverIdx(idx);
         }}
+        onTouchMove={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((touch.clientX - rect.left) / rect.width) * W;
+          const t = (relX - padL) / iW;
+          const idx = Math.max(0, Math.min(calc.pts.length - 1, Math.round(t * (calc.pts.length - 1))));
+          setHoverIdx(idx);
+        }}
       >
         {[0, 0.25, 0.5, 0.75, 1].map((t) => {
           const y = padT + (1 - t) * iH;
@@ -241,7 +250,7 @@ function RiskQuiz({ globalSnap, onJump }: { globalSnap: GlobalSnapshot; onJump: 
         </p>
         <div className="inline-actions">
           <button type="button" className="link-arrow" onClick={() => onJump('markets')}>查看指数估值表 →</button>
-          <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>查看 150 家公司 →</button>
+          <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>查看 {globalSnap.stocks.length} 家公司 →</button>
         </div>
       </div>
     </div>

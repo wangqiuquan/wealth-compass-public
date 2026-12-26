@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { FullArticlePayload, MasterLibraryArticle, NewsItem, TopicMeta } from '../types';
-import { fmtCompact, kindLabel, platformLabel, todayDateKey } from '../format';
+import { fmtCompact, isSafeHttpUrl, kindLabel, platformLabel, todayDateKey } from '../format';
 import { MASTERS_LIBRARY, libraryArticleToReaderData } from '../data/mastersLibrary';
 
 interface Props {
@@ -84,6 +84,8 @@ export function ReaderDrawer({
   const [fullArticle, setFullArticle] = useState<FullArticlePayload | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
   const [fullExpiredOrMissing, setFullExpiredOrMissing] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   const isLibrary = Boolean(item?.id.startsWith('lib-'));
   const isClip = Boolean(item?.id.startsWith('clip-'));
@@ -106,6 +108,7 @@ export function ReaderDrawer({
       setFullArticle(null);
       setLoadingFull(false);
       setFullExpiredOrMissing(false);
+      setFetchError(null);
       return;
     }
 
@@ -120,6 +123,7 @@ export function ReaderDrawer({
       setFullArticle(resolved);
       setLoadingFull(false);
       setFullExpiredOrMissing(!resolved);
+      setFetchError(null);
       return;
     }
 
@@ -129,6 +133,7 @@ export function ReaderDrawer({
       setFullArticle(clipPayload);
       setLoadingFull(false);
       setFullExpiredOrMissing(false);
+      setFetchError(null);
       return;
     }
 
@@ -137,6 +142,7 @@ export function ReaderDrawer({
       setFullArticle(null);
       setLoadingFull(false);
       setFullExpiredOrMissing(false);
+      setFetchError(null);
       return;
     }
 
@@ -145,6 +151,7 @@ export function ReaderDrawer({
       setFullArticle(null);
       setLoadingFull(false);
       setFullExpiredOrMissing(true);
+      setFetchError(null);
       return;
     }
 
@@ -153,39 +160,61 @@ export function ReaderDrawer({
       setFullArticle(cached);
       setLoadingFull(false);
       setFullExpiredOrMissing(!cached);
+      setFetchError(null);
       return;
     }
 
     let alive = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
     setLoadingFull(true);
     setFullArticle(null);
     setFullExpiredOrMissing(false);
+    setFetchError(null);
 
-    fetch(`./data/articles/${encodeURIComponent(item.id)}.json`, { cache: 'no-cache' })
+    fetch(`./data/articles/${encodeURIComponent(item.id)}.json`, { cache: 'no-cache', signal: controller.signal })
       .then((r) => {
+        if (r.status === 404) {
+          articleCache.set(item.id, null);
+          return null;
+        }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json() as Promise<FullArticlePayload>;
       })
       .then((payload) => {
         if (!alive) return;
+        if (payload === null) {
+          setFullArticle(null);
+          setFullExpiredOrMissing(true);
+          setLoadingFull(false);
+          return;
+        }
         const ok = Array.isArray(payload?.paragraphs) && payload.paragraphs.length > 0;
-        articleCache.set(item.id, ok ? payload : null);
+        if (ok) {
+          articleCache.set(item.id, payload);
+        }
         setFullArticle(ok ? payload : null);
         setFullExpiredOrMissing(!ok);
         setLoadingFull(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!alive) return;
-        articleCache.set(item.id, null);
+        const msg = err?.name === 'AbortError' ? '请求超时，请检查网络后重试' : '全文加载失败（网络波动或服务繁忙），可点击重试';
         setFullArticle(null);
-        setFullExpiredOrMissing(true);
+        setFullExpiredOrMissing(false);
+        setFetchError(msg);
         setLoadingFull(false);
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
       });
 
     return () => {
       alive = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [item, preloadedFull, masterMeta]);
+  }, [item, preloadedFull, masterMeta, retryCount]);
 
   useEffect(() => {
     if (!item) return;
@@ -202,7 +231,7 @@ export function ReaderDrawer({
   const body = item.body_excerpt_zh || item.summary_zh || item.body_excerpt || item.summary;
   const hasEn = Boolean(item.lang === 'en' && (item.title_zh || item.summary_zh) &&
     (!item.editorial_note || item.source_char_count));
-  const hasExternalUrl = /^https?:\/\//i.test(item.url || '');
+  const hasExternalUrl = isSafeHttpUrl(item.url);
   const hasFullEnBilingual = Boolean(
     !isLibrary &&
       !isClip &&
@@ -365,7 +394,18 @@ export function ReaderDrawer({
             站内全文精读 · 缓存有效至 <strong>{fullArticle.expires_date}</strong>（发布满 7 天自动清理以节省空间，届时可点击上方跳转源站）
           </div>
         )}
-        {!loadingFull && fullExpiredOrMissing && !isLibrary && !isClip && item.kind !== 'video' && (
+        {!loadingFull && fetchError && !isLibrary && !isClip && item.kind !== 'video' && (
+          <div className="reader-expired-box" role="alert">
+            <div>
+              <strong>站内全文暂时无法加载</strong>
+              <p>{fetchError}（不会将该错误永久缓存，可随时重试）。</p>
+            </div>
+            <button type="button" className="btn-ink" onClick={() => setRetryCount((n) => n + 1)}>
+              重试加载
+            </button>
+          </div>
+        )}
+        {!loadingFull && !fetchError && fullExpiredOrMissing && !isLibrary && !isClip && item.kind !== 'video' && (
           <div className="reader-expired-box">
             <div>
               <strong>{item.platform === 'x' && item.kind === 'essay' ? 'X 长文 · 原文导读' : '站内全文已过 7 天保存期（或暂未收录全文）'}</strong>

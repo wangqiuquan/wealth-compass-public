@@ -251,3 +251,31 @@ def test_long_feed_beats_teaser_without_spending_enrichment_budget(monkeypatch):
         found, count = update_news.curate_x_posts(client, rows, [h], [])
     assert count == 0 and len(found) == 1
     assert found[0]["kind"] == "essay" and found[0]["source_char_count"] == len(body)
+
+
+def test_rsshub_base_resolution_and_defusedxml_entity_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from defusedxml.common import EntitiesForbidden
+
+    monkeypatch.setenv("RSSHUB_BASE_URL", "https://my-rsshub.example/, https://backup-rsshub.example")
+    cfg = {"default_rsshub_instances": ["https://rsshub.ktachibana.party"]}
+    bases = update_news._resolve_rsshub_bases(cfg)
+    assert bases == [
+        "https://my-rsshub.example",
+        "https://backup-rsshub.example",
+        "https://rsshub.ktachibana.party",
+    ]
+    cands = update_news._rsshub_candidate_urls("https://rsshub.ktachibana.party/xueqiu/hots", bases)
+    assert cands == [
+        "https://my-rsshub.example/xueqiu/hots",
+        "https://backup-rsshub.example/xueqiu/hots",
+        "https://rsshub.ktachibana.party/xueqiu/hots",
+    ]
+
+    bomb = """<?xml version="1.0"?>
+    <!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>
+    <rss><channel><item><title>&lol2;</title></item></channel></rss>"""
+    with pytest.raises(EntitiesForbidden):
+        update_news.parse_rss_or_atom(bomb)
+
+    sources = json.loads(update_news.SOURCES_PATH.read_text(encoding="utf-8"))
+    assert all(not f["url"].startswith("http://") for f in sources["rss_feeds"])

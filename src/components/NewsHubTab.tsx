@@ -180,11 +180,14 @@ export function NewsHubTab({
     });
     if (sortBy !== 'curated' || platform !== 'all' || q) return list;
     // Feature up to two recent long reads from different X authors without changing scores.
-    const cutoff = Date.parse(newsSnap.meta.latest_date) - 30 * 86400000;
+    const latestTs = Date.parse(newsSnap.meta.latest_date);
+    if (!Number.isFinite(latestTs)) return list;
+    const cutoff = latestTs - 30 * 86400000;
     const featured = new Map<string, NewsItem>();
     for (const it of list) {
+      const pubTs = Date.parse(it.published_date);
       if (it.platform !== 'x' || !isDeepEssay(it) || it.id.startsWith('clip-') ||
-          Date.parse(it.published_date) < cutoff || featured.has(it.source_name)) continue;
+          !Number.isFinite(pubTs) || pubTs < cutoff || featured.has(it.source_name)) continue;
       featured.set(it.source_name, it);
       if (featured.size === 2) break;
     }
@@ -232,11 +235,12 @@ export function NewsHubTab({
     const libItems = MASTERS_LIBRARY.map((a) => libraryArticleToReaderData(a).item);
     const md = exportNotesMarkdown([...newsSnap.items, ...libItems], state);
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `mingjing-notes-${newsSnap.meta.latest_date}.md`;
+    a.href = objectUrl;
+    a.download = `mingjing-notes-${newsSnap.meta.latest_date || todayDateKey()}.md`;
     a.click();
-    URL.revokeObjectURL(a.href);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     onToast('已导出 Markdown 笔记');
   };
 
@@ -461,7 +465,20 @@ export function NewsHubTab({
                   ? `个人剪藏 · ${platformLabel(it.platform)}`
                   : platformLabel(it.platform);
                 return (
-                  <article key={it.id} className={`ed-card ${isRead ? 'is-read' : ''}`} onClick={() => onOpenNews(it)}>
+                  <article
+                    key={it.id}
+                    className={`ed-card ${isRead ? 'is-read' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onOpenNews(it)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenNews(it);
+                      }
+                    }}
+                  >
                     {it.thumbnail && (
                       <div className="story-thumb">
                         <img src={it.thumbnail} alt={it.title_zh || it.title} loading="lazy" />
@@ -601,7 +618,16 @@ export function NewsHubTab({
                   <article
                     key={art.id}
                     className={`ed-card master-card ${isRead ? 'is-read' : ''}`}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => handleOpenMaster(art)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleOpenMaster(art);
+                      }
+                    }}
                   >
                     <div className="story-eyebrow-row master-card-head">
                       <span className="accent-ink">{catLabel}</span>

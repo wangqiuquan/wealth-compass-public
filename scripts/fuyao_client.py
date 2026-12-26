@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Callable, Mapping
+from urllib.parse import urlparse
 
 import httpx
 
@@ -169,7 +170,15 @@ class FuyaoClient:
         if self.daily_limited:
             raise FuyaoDailyLimitError("Fuyao circuit breaker open: daily_limited already hit")
 
-        url = path if path.startswith("http") else f"{self.base_url}{path if path.startswith('/') else '/' + path}"
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or "\\" in path:
+            raise FuyaoApiError(
+                f"Fuyao path must be a relative path starting with '/': {sanitize_message(str(path), self._api_key)}"
+            )
+        parsed_base = urlparse(self.base_url)
+        url = f"{self.base_url}{path}"
+        parsed_url = urlparse(url)
+        if parsed_url.scheme != parsed_base.scheme or parsed_url.netloc != parsed_base.netloc:
+            raise FuyaoApiError(f"Fuyao refused unexpected host for path: {sanitize_message(path, self._api_key)}")
         clean_params = (
             {k: v for k, v in params.items() if v is not None}
             if params

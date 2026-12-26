@@ -92,7 +92,7 @@ export function calcBOLL(bars: KlineBar[], period = 20, mult = 2): BollResult {
     const t = bars[i].time;
     mid.push({ time: t, value: mean });
     upper.push({ time: t, value: mean + mult * std });
-    lower.push({ time: t, value: Math.max(0, mean - mult * std) });
+    lower.push({ time: t, value: mean - mult * std });
   }
   return { upper, mid, lower };
 }
@@ -136,6 +136,12 @@ export function calcMACD(
   return { dif, dea, hist };
 }
 
+function rsiFromAvg(avgGain: number, avgLoss: number): number {
+  if (avgGain === 0 && avgLoss === 0) return 50;
+  if (avgLoss === 0) return 100;
+  return 100 - 100 / (1 + avgGain / avgLoss);
+}
+
 export function calcRSI(bars: KlineBar[], period = 12): SeriesPoint[] {
   const out: SeriesPoint[] = [];
   if (bars.length <= period) return out;
@@ -148,8 +154,7 @@ export function calcRSI(bars: KlineBar[], period = 12): SeriesPoint[] {
   }
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
-  const firstRsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-  out.push({ time: bars[period].time, value: firstRsi });
+  out.push({ time: bars[period].time, value: rsiFromAvg(avgGain, avgLoss) });
 
   for (let i = period + 1; i < bars.length; i++) {
     const d = bars[i].close - bars[i - 1].close;
@@ -157,10 +162,21 @@ export function calcRSI(bars: KlineBar[], period = 12): SeriesPoint[] {
     const l = d < 0 ? -d : 0;
     avgGain = (avgGain * (period - 1) + g) / period;
     avgLoss = (avgLoss * (period - 1) + l) / period;
-    const rsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-    out.push({ time: bars[i].time, value: rsi });
+    out.push({ time: bars[i].time, value: rsiFromAvg(avgGain, avgLoss) });
   }
   return out;
+}
+
+export function calcRSIAligned(
+  bars: KlineBar[],
+  period = 12,
+): { time: string | number; value?: number }[] {
+  if (!bars.length) return [];
+  const head = Math.min(period, bars.length);
+  const pad: { time: string | number; value?: number }[] = [];
+  for (let i = 0; i < head; i++) pad.push({ time: bars[i].time });
+  if (bars.length <= period) return pad;
+  return pad.concat(calcRSI(bars, period));
 }
 
 function percentileRank(vals: number[], current: number): number {
@@ -213,7 +229,9 @@ function computeAnnualizedVol(bars: KlineBar[], lookback = 60, barsPerYear = 244
   if (slice.length < 15) return null;
   const rets: number[] = [];
   for (let i = 1; i < slice.length; i++) {
-    if (slice[i - 1].close > 0) rets.push(Math.log(slice[i].close / slice[i - 1].close));
+    if (slice[i].close > 0 && slice[i - 1].close > 0) {
+      rets.push(Math.log(slice[i].close / slice[i - 1].close));
+    }
   }
   if (rets.length < 10) return null;
   const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
@@ -305,7 +323,10 @@ export function buildTechnicalDiagnosis(dailyBars: KlineBar[], quote: LiveQuote 
   const volPct = (volAnn ?? 0) * 100;
   const volBadge = volPct >= 38 ? '波动较大' : volPct >= 22 ? '中等波动' : '相对稳健';
   const volTone: TechCard['tone'] = volPct >= 38 ? 'warn' : volPct >= 22 ? 'mid' : 'low';
-  const ddText = `距近 1 年高点已回撤 ${(Math.abs(fromPeak) * 100).toFixed(1)}%（期间最大回撤 ${drawdown1y !== null ? (Math.abs(drawdown1y) * 100).toFixed(1) : '—'}%）；近 60 日年化波动率约 ${volPct.toFixed(1)}%。`;
+  const peakClause = fromPeak >= 0
+    ? '创近 1 年新高'
+    : `距近 1 年高点已回撤 ${(Math.abs(fromPeak) * 100).toFixed(1)}%`;
+  const ddText = `${peakClause}（期间最大回撤 ${drawdown1y !== null ? (Math.abs(drawdown1y) * 100).toFixed(1) : '—'}%）；近 60 日年化波动率约 ${volPct.toFixed(1)}%。`;
 
   // 4. Momentum & Volume card
   const cross =
@@ -335,7 +356,7 @@ export function buildTechnicalDiagnosis(dailyBars: KlineBar[], quote: LiveQuote 
   }
   const momText = `RSI(12) = ${rsi12 !== null ? rsi12.toFixed(1) : '—'}（>72 偏热、<28 超卖）；${cross}${vrText}。`;
 
-  const headline = `${trendBadge} · 距近一年高点回撤 ${(Math.abs(fromPeak) * 100).toFixed(1)}% · ${momBadge}`;
+  const headline = `${trendBadge} · ${fromPeak >= 0 ? '创近一年新高' : `距近一年高点回撤 ${(Math.abs(fromPeak) * 100).toFixed(1)}%`} · ${momBadge}`;
   return {
     headline,
     cards: [
@@ -356,14 +377,79 @@ export function buildTechnicalDiagnosis(dailyBars: KlineBar[], quote: LiveQuote 
   };
 }
 
-export function annualizeRoe(latest: StockFinancial | undefined): number | null {
+const HK_FISCAL_YEAR_END_MONTH: Record<string, number> = {
+  '09988': 3, // Alibaba: Apr 1 - Mar 31
+  '09626': 12,
+  '00001': 12,
+  '00388': 12,
+  '00700': 12,
+  '01810': 12,
+  '03690': 12,
+  '09618': 12,
+  '09992': 12,
+  '09999': 12,
+  '01024': 12,
+};
+
+function inferFiscalYearEndMonth(code?: string, financials?: StockFinancial[]): number {
+  const norm = code?.replace(/\D/g, '') || '';
+  if (norm && HK_FISCAL_YEAR_END_MONTH[norm]) return HK_FISCAL_YEAR_END_MONTH[norm];
+  // Infer non-calendar FY reset when consecutive cumulative reports drop sharply right after a non-Dec period
+  if (financials && financials.length >= 2) {
+    const byMd = new Map<string, number>();
+    for (const f of financials) {
+      const md = f.report_date?.slice(5, 10);
+      if (md && f.revenue_yi !== null && f.revenue_yi !== undefined && f.revenue_yi > 0) {
+        if (!byMd.has(md)) byMd.set(md, f.revenue_yi);
+      }
+    }
+    const r03 = byMd.get('03-31');
+    const r06 = byMd.get('06-30');
+    if (r03 && r06 && r06 < r03 * 0.65) return 3;
+    const r06b = byMd.get('06-30');
+    const r09 = byMd.get('09-30');
+    if (r06b && r09 && r09 < r06b * 0.65) return 6;
+    const r09b = byMd.get('09-30');
+    const r12 = byMd.get('12-31');
+    if (r09b && r12 && r12 < r09b * 0.65) return 9;
+  }
+  return 12;
+}
+
+export function getFiscalAnnMult(
+  reportDate?: string,
+  period?: string,
+  code?: string,
+  financials?: StockFinancial[],
+): number {
+  const md = reportDate?.slice(5, 10) || '';
+  const fyEnd = inferFiscalYearEndMonth(code, financials);
+  if (fyEnd !== 12 && md.length === 5) {
+    const m = Number(md.slice(0, 2));
+    if (Number.isFinite(m) && m >= 1 && m <= 12) {
+      const elapsed = ((m - fyEnd + 12) % 12) || 12;
+      return 12 / elapsed;
+    }
+  }
+  if (period) {
+    if (/年报|FY/i.test(period) && md === '12-31') return 1;
+    if (/H1|半年/i.test(period)) return 2;
+    if (/Q1/i.test(period)) return 4;
+    if (/Q3|9M/i.test(period)) return 4 / 3;
+  }
+  if (md === '03-31') return 4;
+  if (md === '06-30') return 2;
+  if (md === '09-30') return 4 / 3;
+  return 1;
+}
+
+export function annualizeRoe(
+  latest: StockFinancial | undefined,
+  opts?: { code?: string; financials?: StockFinancial[] },
+): number | null {
   if (!latest || latest.roe === null || latest.roe === undefined) return null;
-  const rd = latest.report_date;
-  const md = rd.slice(5, 10);
-  if (md === '03-31') return latest.roe * 4;
-  if (md === '06-30') return latest.roe * 2;
-  if (md === '09-30') return (latest.roe * 4) / 3;
-  return latest.roe;
+  const mult = getFiscalAnnMult(latest.report_date, latest.period, opts?.code, opts?.financials);
+  return latest.roe * mult;
 }
 
 export function computeValuationBands(
@@ -387,26 +473,28 @@ export function computeValuationBands(
   let peBands: StockBands = { p20: 0, p50: 0, p80: 0 };
   if (peVals.length >= 20) {
     const sorted = [...peVals].sort((a, b) => a - b);
-    const refPe = currentPe !== null && currentPe > 0 ? currentPe : peVals[peVals.length - 1];
-    pe5yPct = percentileRank(peVals, refPe);
     peBands = {
       p20: Number(quantile(sorted, 0.2).toFixed(1)),
       p50: Number(quantile(sorted, 0.5).toFixed(1)),
       p80: Number(quantile(sorted, 0.8).toFixed(1)),
     };
+    if (currentPe !== null && Number.isFinite(currentPe) && currentPe > 0) {
+      pe5yPct = percentileRank(peVals, currentPe);
+    }
   }
 
   let pb5yPct: number | null = null;
   let pbBands: StockBands = { p20: 0, p50: 0, p80: 0 };
   if (pbVals.length >= 20) {
     const sorted = [...pbVals].sort((a, b) => a - b);
-    const refPb = currentPb !== null && currentPb > 0 ? currentPb : pbVals[pbVals.length - 1];
-    pb5yPct = percentileRank(pbVals, refPb);
     pbBands = {
       p20: Number(quantile(sorted, 0.2).toFixed(2)),
       p50: Number(quantile(sorted, 0.5).toFixed(2)),
       p80: Number(quantile(sorted, 0.8).toFixed(2)),
     };
+    if (currentPb !== null && Number.isFinite(currentPb) && currentPb > 0) {
+      pb5yPct = percentileRank(pbVals, currentPb);
+    }
   }
 
   return { pe5yPct, peBands, pb5yPct, pbBands };
@@ -435,10 +523,13 @@ export function buildLiveStockAnalysis(
 ): LiveStockAnalysis {
   const { pct: price5yPct, bands: priceBands } = computePriceBands(weeklyBars, quote.price);
   const latestFin = financials[0];
-  const annRoe = annualizeRoe(latestFin) ?? quote.roe ?? curatedMatch?.ann_roe ?? null;
+  const annRoe = annualizeRoe(latestFin, { code: quote.code, financials }) ?? quote.roe ?? curatedMatch?.ann_roe ?? null;
   const peCur = quote.peTtm ?? curatedMatch?.pe_ttm ?? null;
   const pbCur = quote.pbMrq ?? curatedMatch?.pb_mrq ?? null;
   const sector = quote.sector || curatedMatch?.sector || '';
+
+  const peValid = peCur !== null && Number.isFinite(peCur) && peCur > 0;
+  const pbValid = pbCur !== null && Number.isFinite(pbCur) && pbCur > 0;
 
   const zzBands = computeValuationBands(valHistory, peCur, pbCur);
   // ALWAYS recompute percentiles dynamically against LIVE peCur / pbCur even for curated top-50 stocks!
@@ -447,30 +538,32 @@ export function buildLiveStockAnalysis(
     : [];
   const curatedBands = curatedHist.length >= 20 ? computeValuationBands(curatedHist, peCur, pbCur) : null;
 
-  const pe5yPct =
-    curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
-      ? curatedBands.pe5yPct
-      : zzBands.pe5yPct !== null
-      ? zzBands.pe5yPct
-      : curatedMatch?.pe_5y_pct ?? null;
-  const pb5yPct =
-    curatedBands?.pb5yPct !== null && curatedBands?.pb5yPct !== undefined
-      ? curatedBands.pb5yPct
-      : zzBands.pb5yPct !== null
-      ? zzBands.pb5yPct
-      : curatedMatch?.pb_5y_pct ?? null;
+  const pe5yPct = !peValid
+    ? null
+    : curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
+    ? curatedBands.pe5yPct
+    : zzBands.pe5yPct !== null
+    ? zzBands.pe5yPct
+    : curatedMatch?.pe_5y_pct ?? null;
+  const pb5yPct = !pbValid
+    ? null
+    : curatedBands?.pb5yPct !== null && curatedBands?.pb5yPct !== undefined
+    ? curatedBands.pb5yPct
+    : zzBands.pb5yPct !== null
+    ? zzBands.pb5yPct
+    : curatedMatch?.pb_5y_pct ?? null;
   const peBands =
-    curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
+    curatedBands && curatedBands.peBands.p50 > 0
       ? curatedBands.peBands
-      : zzBands.pe5yPct !== null
+      : zzBands.peBands.p50 > 0
       ? zzBands.peBands
       : curatedMatch?.pe_bands || { p20: 0, p50: 0, p80: 0 };
   const pbBands =
-    curatedBands?.pb5yPct !== null && curatedBands?.pb5yPct !== undefined
+    curatedBands && curatedBands.pbBands.p50 > 0
       ? curatedBands.pbBands
       : zzBands.pbBands;
   const valSource: LiveStockAnalysis['valSource'] =
-    curatedBands?.pe5yPct !== null && curatedBands?.pe5yPct !== undefined
+    curatedBands && curatedBands.pe5yPct !== null
       ? 'curated'
       : zzBands.pe5yPct !== null || zzBands.pb5yPct !== null
       ? 'zzshare'
@@ -550,6 +643,10 @@ export function buildLiveStockAnalysis(
       growBadge = '增收不增利';
       growTone = 'warn';
       growText = `销售额 +${(revYoy * 100).toFixed(1)}% 但利润 ${(profYoy * 100).toFixed(1)}%，可能面临价格战或研发投入加大。`;
+    } else if (revYoy < 0 && profYoy >= 0) {
+      growBadge = '减收增利';
+      growTone = 'mid';
+      growText = `营收 ${(revYoy * 100).toFixed(1)}% 但利润 +${(profYoy * 100).toFixed(1)}%，多靠降本提效或非经常收益，需关注持续性。`;
     } else {
       growBadge = '短期承压';
       growTone = 'high';
@@ -646,39 +743,70 @@ export function buildLiveStockAnalysis(
   };
 }
 
-const ETF_INDEX_RULES: { codes?: string[]; kws: string[]; idxKws: string[] }[] = [
+const ETF_INDEX_RULES: { codes?: string[]; kws: string[]; idxKws: string[]; exact?: boolean; noFallback?: boolean }[] = [
+  // Cross-border / HK-specific rules MUST precede generic A-share sector keywords (e.g. 医药/红利/消费)
+  { codes: ['513180', '513130', '513010'], kws: ['恒生科技'], idxKws: ['恒生科技'], exact: true },
+  { kws: ['恒生医药', '恒生医疗', '恒生红利', '恒生消费', '恒生互联网', '恒生高股息', '恒生创新药'], idxKws: [], noFallback: true },
+  { codes: ['513050', '159605'], kws: ['中概'], idxKws: ['中概'] },
+  { codes: ['510900'], kws: ['H股', '恒生国企'], idxKws: ['国企指数', '国企'], exact: false },
+  { codes: ['159920', '513660'], kws: ['恒生指数', '恒生ETF', '恒生'], idxKws: ['恒生指数'], exact: true },
+  { codes: ['513100', '159941'], kws: ['纳指', '纳斯达克'], idxKws: ['纳斯达克'] },
+  { codes: ['513500', '159612'], kws: ['标普500', '标普'], idxKws: ['标普'] },
   { codes: ['510300', '510310', '510330', '159919'], kws: ['沪深300', '300ETF'], idxKws: ['沪深300'] },
   { codes: ['510500', '512500', '159922'], kws: ['中证500', '500ETF'], idxKws: ['中证500'] },
   { codes: ['512100', '159845', '560010'], kws: ['中证1000', '1000ETF'], idxKws: ['中证1000'] },
-  { codes: ['512890', '563020', '159545'], kws: ['红利低波'], idxKws: ['红利低波', '红利'] },
-  { codes: ['510880', '515080', '515180'], kws: ['红利'], idxKws: ['中证红利', '红利'] },
+  { codes: ['512890', '563020', '159545'], kws: ['红利低波'], idxKws: ['红利低波', '中证红利', '红利'] },
+  { codes: ['510880', '515080', '515180'], kws: ['红利'], idxKws: ['上证红利', '中证红利', '红利'] },
   { codes: ['159915', '159952'], kws: ['创业板'], idxKws: ['创业板'] },
   { codes: ['588000', '588080', '588050'], kws: ['科创50'], idxKws: ['科创50'] },
   { codes: ['510050', '510100'], kws: ['上证50'], idxKws: ['上证50'] },
-  { codes: ['512800', '512820'], kws: ['银行'], idxKws: ['银行'] },
-  { codes: ['512010', '159929'], kws: ['医药'], idxKws: ['医药'] },
-  { codes: ['512690'], kws: ['酒', '白酒'], idxKws: ['酒', '消费'] },
-  { codes: ['159928'], kws: ['消费'], idxKws: ['消费'] },
+  { codes: ['512800', '512820'], kws: ['银行'], idxKws: ['中证银行', '银行'] },
+  { codes: ['512010', '159929', '512170'], kws: ['医药', '医疗'], idxKws: ['中证医疗', '医药', '医疗'] },
+  { codes: ['512690'], kws: ['酒', '白酒'], idxKws: ['中证白酒', '酒'] },
+  { codes: ['159928'], kws: ['消费'], idxKws: ['主要消费', '消费'] },
   { codes: ['512480', '159995'], kws: ['半导体', '芯片'], idxKws: ['半导体', '芯片'] },
-  { codes: ['512880', '512000'], kws: ['券商', '证券'], idxKws: ['证券', '券商'] },
-  { codes: ['513100', '159941'], kws: ['纳指', '纳斯达克'], idxKws: ['纳斯达克'] },
-  { codes: ['513500', '159612'], kws: ['标普500', '标普'], idxKws: ['标普'] },
-  { codes: ['513180', '513130', '513010'], kws: ['恒生科技'], idxKws: ['恒生科技'] },
-  { codes: ['513050', '159605'], kws: ['中概'], idxKws: ['中概'] },
-  { codes: ['510900'], kws: ['H股', '恒生国企'], idxKws: ['国企', '恒生'] },
-  { codes: ['159920'], kws: ['恒生'], idxKws: ['恒生指数', '恒生'] },
+  { codes: ['512880', '512000'], kws: ['券商', '证券'], idxKws: ['证券公司', '证券', '券商'] },
 ];
 
 export function matchIndexForEtf(code: string, name: string, indices: IndexItem[]): IndexItem | null {
   for (const rule of ETF_INDEX_RULES) {
     if (rule.codes?.includes(code) || rule.kws.some((kw) => name.includes(kw))) {
+      if (rule.noFallback) return null;
       for (const ik of rule.idxKws) {
-        const hit = indices.find((idx) => idx.name.includes(ik));
+        const hit = indices.find((idx) => (rule.exact ? idx.name === ik : idx.name.includes(ik)));
         if (hit) return hit;
       }
+      if (rule.kws.some((kw) => kw.includes('恒生'))) return null;
     }
   }
   return null;
+}
+
+export type EtfMarketType = 'cn' | 'hk' | 'us' | 'commodity_bond' | 'other';
+
+export function classifyEtfMarket(code: string, name: string, matchedIndex: IndexItem | null): EtfMarketType {
+  if (/黄金|白银|原油|豆粕|有色期货|国债|政金债|短融|城投债|可转债|债券|货币|现金/.test(name)) {
+    return 'commodity_bond';
+  }
+  if (/纳指|纳斯达克|标普|道琼斯|美股|日经|德国|法国|印度|越南|沙特|亚太|全球/.test(name)) {
+    return 'us';
+  }
+  if (
+    /恒生|H股|港股|中概/.test(name) ||
+    matchedIndex?.group === 'hk' ||
+    ['513180', '513130', '513010', '513050', '159605', '510900', '159920', '513660'].includes(code)
+  ) {
+    return 'hk';
+  }
+  if (/^513|^1596|^1595|^520/.test(code) && !matchedIndex) {
+    return 'other';
+  }
+  if (matchedIndex && (matchedIndex.group === 'broad' || matchedIndex.group === 'dividend_style' || matchedIndex.group === 'sector')) {
+    return 'cn';
+  }
+  return /沪深|上证|深证|创业板|科创|中证|国证|红利|银行|券商|证券|消费|白酒|医疗|医药|半导体|芯片|军工|新能源|光伏|电力|煤炭/.test(name)
+    ? 'cn'
+    : 'other';
 }
 
 export function buildEtfMetrics(
@@ -697,7 +825,7 @@ export function buildEtfMetrics(
   };
   const ret1y = retOf(52);
   const ret3y = retOf(156);
-  const ret5y = wCloses.length >= 200 ? quote.price / wCloses[0] - 1 : null;
+  const ret5y = wCloses.length >= 240 ? quote.price / wCloses[wCloses.length - Math.min(260, wCloses.length)] - 1 : null;
 
   const mdd1y = computeMaxDrawdown(dailyBars.slice(-250).map((b) => b.close));
   const mdd3y = computeMaxDrawdown(wCloses.slice(-156));
@@ -857,7 +985,19 @@ export function buildFinancialOneLiner(input: {
   }
 
   // 2. Quality & Profitability clause
-  if (!isFin && nco != null && Number.isFinite(nco) && nco < 0.7) {
+  const isLossPeriod = f.profit_yi != null && Number.isFinite(f.profit_yi) && f.profit_yi <= 0;
+  if (!isFin && isLossPeriod) {
+    if (f.ocf_yi != null && Number.isFinite(f.ocf_yi) && f.ocf_yi < 0) {
+      clauses.push(`当期亏损且经营现金流为负（${f.ocf_yi.toFixed(1)} 亿元），须严防持续失血`);
+      tags.push({ text: '亏损且失血', tone: 'warn' });
+    } else if (f.ocf_yi != null && Number.isFinite(f.ocf_yi) && f.ocf_yi >= 0) {
+      clauses.push(`当期账面亏损但经营现金流仍为正（${f.ocf_yi.toFixed(1)} 亿元），仍有一定造血缓冲`);
+      tags.push({ text: '亏损但有现金流', tone: 'mid' });
+    } else {
+      clauses.push(`当期利润处于亏损状态，传统净现比失效，需重点关注扭亏与现金流变化`);
+      tags.push({ text: '当期亏损', tone: 'warn' });
+    }
+  } else if (!isFin && nco != null && Number.isFinite(nco) && nco < 0.7) {
     clauses.push(`经营现金流明显弱于账面利润（净现比 ${nco.toFixed(2)}），谨防纸面富贵`);
     tags.push({ text: '现金流偏弱', tone: 'warn' });
   } else if (!isFin && nco != null && Number.isFinite(nco) && nco >= 1.0 && roe != null && roe >= 0.15) {
@@ -870,6 +1010,9 @@ export function buildFinancialOneLiner(input: {
     const gmTxt = f.gross_margin != null ? `（毛利率 ${fmtPctText(f.gross_margin)}）` : '';
     clauses.push(`年化 ROE 达 ${fmtPctText(roe)}${gmTxt}，资本回报能力较强`);
     tags.push({ text: '高回报', tone: 'good' });
+  } else if (roe != null && Number.isFinite(roe) && roe < -0.1) {
+    clauses.push(`年化 ROE 低至 ${fmtPctText(roe)}，大幅亏损且资本消耗明显`);
+    tags.push({ text: '大幅亏损', tone: 'warn' });
   } else if (roe != null && Number.isFinite(roe) && roe < 0.06) {
     clauses.push(`年化 ROE 仅 ${fmtPctText(roe)}，赚钱效率偏低`);
     tags.push({ text: '回报偏低', tone: 'warn' });
@@ -878,12 +1021,18 @@ export function buildFinancialOneLiner(input: {
   }
 
   // 3. Safety / Closing clause
+  let safetyAdded = false;
   if (!isFin && debt != null && Number.isFinite(debt) && debt >= 0.7) {
-    clauses.push(`资产负债率偏高（${fmtPctText(debt)}），须严控偿债风险。`);
+    clauses.push(`资产负债率偏高（${fmtPctText(debt)}），须严控偿债风险`);
     tags.push({ text: '高负债', tone: 'warn' });
-  } else if (input.dangerCount && input.dangerCount > 0) {
+    safetyAdded = true;
+  }
+  if (input.dangerCount && input.dangerCount > 0) {
     clauses.push(`同时触发 ${input.dangerCount} 项财务红牌，买前务必先排雷。`);
     tags.push({ text: '有财务红牌', tone: 'warn' });
+    safetyAdded = true;
+  } else if (safetyAdded) {
+    clauses[clauses.length - 1] += '。';
   } else if (!isFin && debt != null && Number.isFinite(debt) && debt <= 0.4) {
     clauses.push(`负债率仅 ${fmtPctText(debt)} 家底稳健，重点看估值性价比。`);
     tags.push({ text: '低负债稳健', tone: 'good' });
@@ -897,8 +1046,9 @@ export function buildFinancialOneLiner(input: {
   const warnCount = tags.filter((t) => t.tone === 'warn').length;
   const goodCount = tags.filter((t) => t.tone === 'good').length;
   const bothDown = rev != null && prof != null && rev < 0 && prof < 0;
+  const deepLoss = roe != null && Number.isFinite(roe) && roe < -0.1;
   const tone: 'good' | 'mid' | 'warn' =
-    (input.dangerCount && input.dangerCount > 0) || warnCount >= 2 || bothDown
+    (input.dangerCount && input.dangerCount > 0) || warnCount >= 2 || bothDown || deepLoss
       ? 'warn'
       : warnCount === 0 && goodCount >= 2
       ? 'good'

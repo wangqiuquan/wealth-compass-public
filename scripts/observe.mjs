@@ -1,19 +1,25 @@
 import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {styles,record,review,RULE,evaluateFacts} from './journal.mjs';
-const dir='public/data/research';
+const pubDir='public/data/research';
+const archiveDir='data/research-archive';
 const read=(file,fallback)=>existsSync(file)?JSON.parse(readFileSync(file,'utf8')):fallback;
 const save=(file,data)=>writeFileSync(file,JSON.stringify(data)+'\n');
 const raw=read('node_modules/.cache/market.json');
 const global=read('public/data/global-snapshot.json');
 const {at,markets}=raw;
 const day=at.slice(0,10),time=at.slice(11,16);
+const globalFresh=global?.meta?.ashare_trade_date===day;
+const force=process.argv.includes('--force')||process.env.FORCE_REFRESH==='1';
+const postCloseSettle=time>='15:05'&&globalFresh;
 const batch=at.slice(0,14)+String(Math.floor(+time.slice(3)/15)*15).padStart(2,'0');
-const home=dir+'/'+day.slice(0,7);
+const home=archiveDir+'/'+day.slice(0,7);
+const legacyFile=pubDir+'/'+day.slice(0,7)+'/'+day+'.json';
 mkdirSync(home,{recursive:true});
-const previous=read(dir+'/latest.json',{lists:{},recent:[]});
+mkdirSync(pubDir,{recursive:true});
+const previous=read(pubDir+'/latest.json',{lists:{},recent:[]});
 const file=home+'/'+day+'.json';
-const log=read(file,{day,events:[],closing:{},runs:[]});
-if((previous.at && previous.at>=at) || log.runs.some(r=>r.batch===batch)) process.exit(0);
+const log=read(existsSync(file)?file:legacyFile,{day,events:[],closing:{},runs:[]});
+if(!force && !postCloseSettle && ((previous.at && previous.at>=at) || log.runs.some(r=>r.batch===batch))) process.exit(0);
 const active=new Set(Object.keys(markets).filter(m=>{
   const a=markets[m];
   return a.asof===day.replaceAll('-','') && a.screened>=a.total*0.35 &&
@@ -42,10 +48,12 @@ for(const x of universe){
   delete x.volume;
 }
 const events=[], lists={};
-const open=new Set([...fresh].filter(m=>active.has(m)||!previous.at||previous.at.slice(0,10)!==day));
+const open=new Set([...fresh].filter(m=>active.has(m)||!previous.at||previous.at.slice(0,10)!==day||force||postCloseSettle));
 const asOf=Object.fromEntries(Object.keys(markets).map(m=>[m,open.has(m)?at:previous.asOf?.[m]??previous.at]));
 const excluded=(raw.ineligible??[]).map(x=>({...x,date:day}));
-let state=read(dir+'/state.json',{});
+const stateFile=archiveDir+'/state.json';
+const legacyStateFile=pubDir+'/state.json';
+let state=read(existsSync(stateFile)?stateFile:legacyStateFile,{});
 for(const style of styles){
   const rows=universe.map(x=>({...x,d:evaluateFacts(x,style)}));
   const picks=[];
@@ -68,11 +76,11 @@ for(const style of styles){
   // Permit one after-close baseline on the first run of a day. Do not backdate to the close.
   const prior=previous.lists[style]||[];
   lists[style]=[...picks.filter(r=>open.has(r.id.split('.')[1])),...prior.filter(r=>!open.has(r.id.split('.')[1]))];
-  const result=record(state,batch,at,rows.map(({d,...row})=>row).concat(excluded),open,style);
+  const result=record(state,force||postCloseSettle?at.slice(0,16):batch,at,rows.map(({d,...row})=>row).concat(excluded),open,style);
   state=result.state;
   events.push(...result.events);
 }
-log.runs.push({at,batch,markets});
+log.runs.push({at,batch,markets,force:force||undefined,globalFresh});
 log.events.push(...events);
 const etfs={'510300.SH':'沪深300','159915.SZ':'创业板指','510880.SH':'上证红利'};
 const daily=global.stocks.map(s=>{
@@ -88,15 +96,20 @@ for(const [id,index] of Object.entries(etfs)){
   daily.push({...q,id,etf:true,price:q?.price??0,date:q?.stamp?.slice(0,8)===day.replaceAll('-','')?day:null,
     rank:idx?.pe_pct,rankType:index+' PE',cycle:global.thermometer.temperature});
 }
-for(const x of daily){
-  const market=x.id.split('.')[1];
-  if(!fresh.has(market)||time<(market==='HK'?'16:00':'15:00')||log.closing[x.id]?.opinion)continue;
-  log.closing[x.id]={at,rule:RULE,inputs:x,opinion:x.date===day?review(x):null,
-    scores:x.date===day?styles.map(style=>evaluateFacts(x,style).score):[],missing:x.date!==day};
+// Gate closing archive on global-snapshot freshness so ETFs/curated stocks never mix yesterday's PE/thermometer
+if(globalFresh){
+  for(const x of daily){
+    const market=x.id.split('.')[1];
+    if(!fresh.has(market)||time<(market==='HK'?'16:00':'15:00')||(log.closing[x.id]?.opinion && !force))continue;
+    log.closing[x.id]={at,rule:RULE,inputs:x,opinion:x.date===day?review(x):null,
+      scores:x.date===day?styles.map(style=>evaluateFacts(x,style).score):[],missing:x.date!==day};
+  }
+}else if(time>='15:00'){
+  console.log('Deferring closing snapshot: global-snapshot ashare_trade_date',global?.meta?.ashare_trade_date,'!==',day);
 }
 const recent=[...events.reverse(),...previous.recent].slice(0,100).map(({inputs,opinion,...e})=>
  inputs?{...e,name:inputs.name,price:inputs.price}:e);
 save(file,log);
-save(dir+'/state.json',state);
-save(dir+'/latest.json',{at,markets,asOf,lists,recent,rule:RULE,closing:Object.keys(log.closing).length});
-console.log(at,lists.balanced.length,events.length,Object.keys(log.closing).length);
+save(stateFile,state);
+save(pubDir+'/latest.json',{at,markets,asOf,lists,recent,rule:RULE,closing:Object.keys(log.closing).length,globalFresh});
+console.log(at,lists.balanced.length,events.length,Object.keys(log.closing).length,'globalFresh='+globalFresh);

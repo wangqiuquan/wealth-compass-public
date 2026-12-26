@@ -27,6 +27,25 @@ function serialize(o: Overlay): SavedDrawing {
   return structuredClone({ id, name, points, lock, styles, extendData: extendData as SavedDrawing['extendData'] });
 }
 
+const ALERTS_TRIGGERED_KEY = 'mingjing.alerts.triggered.v1';
+
+function readTriggeredAlerts(): Set<string> {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(ALERTS_TRIGGERED_KEY) ?? '[]');
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeTriggeredAlerts(set: Set<string>) {
+  try {
+    sessionStorage.setItem(ALERTS_TRIGGERED_KEY, JSON.stringify([...set].slice(-200)));
+  } catch {
+    /* private mode or quota */
+  }
+}
+
 export function useDrawings(opts: Options) {
   const latest = useRef(opts);
   latest.current = opts;
@@ -40,19 +59,24 @@ export function useDrawings(opts: Options) {
     current: [] as SavedDrawing[],
     future: [] as SavedDrawing[][],
   });
-  const triggered = useRef(new Set<string>());
+  const triggered = useRef<Set<string>>(readTriggeredAlerts());
+  const prevPriceRef = useRef<{ secid: string; price: number } | null>(null);
   const pending = useRef<string>();
   const selectedOverlayId = selected?.id;
+  const selectedIdRef = useRef<string | undefined>(selectedOverlayId);
+  selectedIdRef.current = selectedOverlayId;
 
-  function select(o: Overlay) {
-    if (o.currentStep !== -1) return;
+  function select(o?: Overlay | null) {
+    if (!o || o.currentStep !== -1) return;
     latest.current.selectIndicator('');
     setSelected(serialize(o));
   }
   function persist(record = true) {
+    const chart = chartRef.current;
+    if (!chart) return;
     const h = history.current;
-    const list = chartRef
-      .current!.getOverlays()
+    const list = chart
+      .getOverlays()
       .filter((o) => o.currentStep === -1)
       .map(serialize);
     if (JSON.stringify(h.current) === JSON.stringify(list)) return;
@@ -61,17 +85,20 @@ export function useDrawings(opts: Options) {
       h.future = [];
     }
     h.current = list;
-    if (!replay) latest.current.save(secid, list);
+    // Always read latest secid & replay from ref to avoid stale-closure cross-symbol writes.
+    if (!latest.current.replay) latest.current.save(latest.current.secid, list);
   }
   function patch(id: string, change: Partial<OverlayCreate>) {
-    const chart = chartRef.current!;
+    const chart = chartRef.current;
+    if (!chart) return;
     chart.overrideOverlay({ id, ...change });
     const o = chart.getOverlays({ id })[0];
     if (o) select(o);
     persist();
   }
   function create(d: SavedDrawing) {
-    const chart = chartRef.current!;
+    const chart = chartRef.current;
+    if (!chart) return '';
     return chart.createOverlay({
       ...structuredClone(d),
       mode: latest.current.mode,
@@ -79,10 +106,31 @@ export function useDrawings(opts: Options) {
         pending.current = undefined;
         if (overlay.name.endsWith('Position')) {
           const [a, , , end] = overlay.points;
-          const x = (chart.convertToPixel(a) as { x: number }).x;
-          const right = Math.min(x + 205, (chart.getSize('candle_pane', 'main')?.width ?? x + 205) - 10);
-          const [pt] = chart.convertFromPixel([{ x: Math.max(x + 16, right) }]) as Partial<Point>[];
-          Object.assign(end, pt);
+          if (a && end) {
+            const pxObj = chart.convertToPixel(a) as { x: number };
+            const x = pxObj?.x ?? 0;
+            const right = Math.min(x + 205, (chart.getSize('candle_pane', 'main')?.width ?? x + 205) - 10);
+            const [pt] = chart.convertFromPixel([{ x: Math.max(x + 16, right) }]) as Partial<Point>[];
+            if (pt) Object.assign(end, pt);
+          }
+        }
+        if (overlay.name === 'priceAlert') {
+          const targetVal = overlay.points[0]?.value;
+          const curPx = latest.current.price;
+          if (targetVal != null && Number.isFinite(targetVal) && curPx != null && Number.isFinite(curPx)) {
+            const autoDir = targetVal < curPx ? 'down' : 'up';
+            chart.overrideOverlay({
+              id: overlay.id,
+              extendData: { ...(overlay.extendData as SavedDrawing['extendData']), direction: autoDir },
+            });
+            const updated = chart.getOverlays({ id: overlay.id })[0];
+            if (updated) {
+              select(updated);
+              persist();
+              latest.current.done();
+              return;
+            }
+          }
         }
         select(overlay);
         persist();
@@ -106,10 +154,13 @@ export function useDrawings(opts: Options) {
   }
   function restore(list: SavedDrawing[], reset = false) {
     pending.current = undefined;
-    chartRef.current!.removeOverlay();
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.removeOverlay();
     setSelected(undefined);
-    for (const d of list) if (d.points?.length) create(d);
-    if (reset) history.current = { past: [], current: chartRef.current!.getOverlays().map(serialize), future: [] };
+    const safeList = Array.isArray(list) ? list : [];
+    for (const d of safeList) if (d && Array.isArray(d.points) && d.points.length) create(d);
+    if (reset) history.current = { past: [], current: chart.getOverlays().filter((o) => o.currentStep === -1).map(serialize), future: [] };
     else persist(false);
   }
   function undo(redo: boolean) {
@@ -120,15 +171,27 @@ export function useDrawings(opts: Options) {
     restore(data);
   }
   function remove(id?: string) {
-    chartRef.current!.removeOverlay(id ? { id } : undefined);
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.removeOverlay(id ? { id } : undefined);
     setSelected(undefined);
     persist();
   }
   useEffect(() => {
-    triggered.current.clear();
+    prevPriceRef.current = null;
     setToast('');
     restore([], true);
   }, [secid, replay]);
+  // Sync drawings across multiple panes viewing the same symbol so Pane B never clobbers Pane A.
+  useEffect(() => {
+    if (replay || pending.current) return;
+    const chart = chartRef.current;
+    if (!chart) return;
+    const safeSaved = Array.isArray(opts.saved) ? opts.saved : [];
+    if (JSON.stringify(history.current.current) !== JSON.stringify(safeSaved)) {
+      restore(safeSaved, true);
+    }
+  }, [opts.saved, secid, replay]);
   useEffect(() => {
     if (!active || opts.indicator) setSelected(undefined);
   }, [active, opts.indicator]);
@@ -156,6 +219,8 @@ export function useDrawings(opts: Options) {
     }
     lastClear.current = clear;
   }, [clear, active]);
+  const actionsRef = useRef({ undo, remove });
+  actionsRef.current = { undo, remove };
   useEffect(() => {
     if (!active) return;
     function key(e: KeyboardEvent) {
@@ -168,26 +233,28 @@ export function useDrawings(opts: Options) {
         return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        undo(e.shiftKey);
+        actionsRef.current.undo(e.shiftKey);
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedOverlayId && !latest.current.indicator) remove(selectedOverlayId);
+        const curSel = selectedIdRef.current;
+        if (curSel && !latest.current.indicator) actionsRef.current.remove(curSel);
         else if (!latest.current.deleteIndicator()) return;
         e.preventDefault();
       }
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  });
+  }, [active]);
   // Capture Shift-drag before the chart starts panning.
   useEffect(() => {
-    const chart = chartRef.current!;
+    const chart = chartRef.current;
+    if (!chart) return;
     const host = chart.getDom('candle_pane', 'main');
     if (!host) return;
     let start: Partial<Point> | undefined, id: string | undefined;
     function point(e: PointerEvent) {
       const r = host!.getBoundingClientRect();
-      return (chart.convertFromPixel([{ x: e.clientX - r.left, y: e.clientY - r.top }]) as Partial<Point>[])[0];
+      return (chart!.convertFromPixel([{ x: e.clientX - r.left, y: e.clientY - r.top }]) as Partial<Point>[])[0];
     }
     function down(e: PointerEvent) {
       if (!e.shiftKey || e.button !== 0 || latest.current.tool !== 'cursor') return;
@@ -200,12 +267,13 @@ export function useDrawings(opts: Options) {
     function move(e: PointerEvent) {
       if (!id || !start) return;
       e.stopPropagation();
-      chart.overrideOverlay({ id, points: [start, point(e)] });
+      chart!.overrideOverlay({ id, points: [start, point(e)] });
     }
     function up(e: PointerEvent) {
       if (!id) return;
       move(e);
-      select(chart.getOverlays({ id })[0]);
+      const hit = chart!.getOverlays({ id })[0];
+      if (hit) select(hit);
       persist();
       id = undefined;
     }
@@ -222,20 +290,31 @@ export function useDrawings(opts: Options) {
   }, [secid, replay]);
   useEffect(() => {
     if (replay || price == null || !Number.isFinite(price)) return;
+    const prev = prevPriceRef.current;
+    prevPriceRef.current = { secid, price };
+    // Only evaluate alerts on an actual cross relative to the previous price sample.
+    if (!prev || prev.secid !== secid) return;
+    const prevPx = prev.price;
+
     const messages: string[] = [];
-    for (const d of opts.saved) {
-      const target = d.points[0]?.value;
-      if (d.name !== 'priceAlert' || target == null) continue;
+    let dirty = false;
+    const safeSaved = Array.isArray(opts.saved) ? opts.saved : [];
+    for (const d of safeSaved) {
+      const target = d.points?.[0]?.value;
+      if (d.name !== 'priceAlert' || target == null || !Number.isFinite(target)) continue;
       const down = d.extendData?.direction === 'down';
-      const key = [d.id, target, down].join('/');
+      const key = [secid, d.id, target, down].join('/');
       if (down ? price > target : price < target) {
-        triggered.current.delete(key);
+        if (triggered.current.delete(key)) dirty = true;
         continue;
       }
-      if (triggered.current.has(key)) continue;
+      const crossed = down ? prevPx > target && price <= target : prevPx < target && price >= target;
+      if (!crossed || triggered.current.has(key)) continue;
       triggered.current.add(key);
+      dirty = true;
       messages.push(opts.name + (down ? ' 下穿 ' : ' 上穿 ') + target + ' · 现价 ' + price);
     }
+    if (dirty) writeTriggeredAlerts(triggered.current);
     if (messages.length) {
       const msg = messages.join(' / ');
       setToast(msg);
@@ -247,7 +326,7 @@ export function useDrawings(opts: Options) {
         }
       }
     }
-  }, [opts.saved, price, replay, secid]);
+  }, [opts.saved, price, replay, secid, opts.name, opts.notify]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(''), 7500);

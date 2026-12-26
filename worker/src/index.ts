@@ -61,12 +61,25 @@ function intOrNull(v: unknown): number | null {
   return n === null ? null : Math.round(n);
 }
 
+const HTTP_URL_RE = /^https?:\/\//i;
+const MAX_UPSTREAM_BYTES = 2_000_000;
+
+function toPctFromDecimal(v: unknown): number | null {
+  const n = numOrNull(v);
+  return n === null ? null : Number((n * 100).toFixed(4));
+}
+
+function sanitizeHttpUrl(v: unknown): string {
+  const s = String(v ?? '').trim();
+  return HTTP_URL_RE.test(s) ? s : '';
+}
+
 function msToDate(v: unknown): string | null {
   const raw = numOrNull(v);
   if (raw === null || raw <= 0) return null;
   const ms = raw > 1e11 ? raw : raw * 1000;
   try {
-    return new Date(ms).toISOString().slice(0, 10);
+    return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
   } catch {
     return null;
   }
@@ -94,7 +107,12 @@ async function fuyaoGet(apiKey: string, path: string, params?: Record<string, st
         'X-api-key': apiKey,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(8000),
     });
+    const contentLen = Number(resp.headers.get('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > MAX_UPSTREAM_BYTES) {
+      return { ok: false, status: 502, error: 'response_too_large' };
+    }
     const payload = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
     const code = payload?.code;
     const msg = String(payload?.message ?? '');
@@ -124,7 +142,12 @@ function asArray(v: unknown): Record<string, unknown>[] {
   return v.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
 }
 
-function normalizeEtfProfile(thscode: string, holdingsRaw: unknown, holdersRaw: unknown): Record<string, unknown> {
+function normalizeEtfProfile(
+  thscode: string,
+  holdingsRaw: unknown,
+  holdersRaw: unknown,
+  degraded = false,
+): Record<string, unknown> {
   const h = asRecord(holdingsRaw) ?? {};
   const rows = asArray(h.item ?? h.items).slice(0, 12);
   let reportDate: string | null = null;
@@ -140,7 +163,7 @@ function normalizeEtfProfile(thscode: string, holdingsRaw: unknown, holdersRaw: 
       asset_type: String(row.asset_type ?? '').trim(),
       position_capital: numOrNull(row.position_capital),
       position_count: numOrNull(row.position_count),
-      market_value_rate_pct: numOrNull(row.security_market_value_rate_pct),
+      market_value_rate_pct: toPctFromDecimal(row.security_market_value_rate_pct),
       period_increase_rate_pct: numOrNull(row.period_increase_rate_pct),
       rank: intOrNull(row.investment_rank),
     };
@@ -166,16 +189,18 @@ function normalizeEtfProfile(thscode: string, holdingsRaw: unknown, holdersRaw: 
     thscode,
     code: thscode.split('.')[0],
     report_date: reportDate ?? (holders ? (holders.report_date as string | null) : null),
+    pct_unit: 'pct',
     total_stock_ratio_pct: numOrNull(h.total_stock_ratio_pct),
     total_bond_ratio_pct: numOrNull(h.total_bond_ratio_pct),
     total_fund_ratio_pct: numOrNull(h.total_fund_ratio_pct),
     stock_ratio_pct: numOrNull(h.stock_ratio_pct),
     turnover_rate_pct: numOrNull(h.turnover_rate_pct),
     main_industry: String(h.main_industry ?? '').trim(),
-    concentration_ratio: numOrNull(h.concentration_ratio),
+    concentration_ratio: toPctFromDecimal(h.concentration_ratio),
     top_holdings: topHoldings,
     holders,
     fetched_at: new Date().toISOString(),
+    degraded,
   };
 }
 
@@ -203,7 +228,7 @@ function normalizeStockIntel(thscode: string, anomRaw: unknown, noticeRaw: unkno
     date: String(n.date ?? '').trim(),
     time: String(n.time ?? '').trim(),
     type: String(n.type ?? '').trim(),
-    pc_url: String(n.pc_url ?? '').trim(),
+    pc_url: sanitizeHttpUrl(n.pc_url),
     note_type: String(n.note_type ?? '').trim(),
   })).filter((n) => n.seq || n.title);
 
@@ -231,21 +256,19 @@ function normalizeNoticeDetail(seq: string, raw: unknown): Record<string, unknow
     summary: summary.slice(0, 1200),
     ai_summary: aiSummary.slice(0, 1200),
     date: String(obj.date ?? '').trim(),
-    pc_url: String(obj.pc_url ?? '').trim(),
+    pc_url: sanitizeHttpUrl(obj.pc_url),
   };
 }
 
 async function handleWithCache(
-  request: Request,
+  canonicalCacheUrl: string,
   ctx: ExecutionContext,
   ttlSec: number,
   allowedOrigin: string | null,
   producer: () => Promise<{ body: Record<string, unknown>; status: number; ttlOverride?: number }>,
 ): Promise<Response> {
   const cache = (caches as unknown as CacheApi).default;
-  const cacheKeyUrl = new URL(request.url);
-  cacheKeyUrl.searchParams.sort();
-  const cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
+  const cacheKey = new Request(canonicalCacheUrl, { method: 'GET' });
   const hit = await cache.match(cacheKey);
   if (hit) {
     const out = new Response(hit.body, hit);
@@ -303,8 +326,8 @@ export default {
       );
     }
 
-    // All data endpoints require an allowlisted browser Origin
-    if (origin && !allowedOrigin) {
+    // All /api/* data endpoints strictly require an allowlisted browser Origin
+    if (!allowedOrigin) {
       return jsonResponse({ ok: false, error: 'origin_forbidden' }, 403, null, 'no-store');
     }
 
@@ -318,7 +341,8 @@ export default {
       if (!THSCODE_RE.test(thscode)) {
         return jsonResponse({ ok: false, error: 'invalid_thscode' }, 400, allowedOrigin, 'no-store');
       }
-      return handleWithCache(request, ctx, 180, allowedOrigin, async () => {
+      const cacheUrl = `${url.origin}${url.pathname}?thscode=${encodeURIComponent(thscode)}`;
+      return handleWithCache(cacheUrl, ctx, 180, allowedOrigin, async () => {
         const [anomRes, noticeRes] = await Promise.all([
           fuyaoGet(apiKey, '/api/a-share/special-data/anomaly-analysis-stock', { thscodes: thscode }),
           fuyaoGet(apiKey, '/api/news/notice/list', { thscode, ctime: '0', limit: '6', classify: 'all' }),
@@ -337,6 +361,7 @@ export default {
             intel: normalizeStockIntel(thscode, anomRes.ok ? anomRes.data : null, noticeRes.ok ? noticeRes.data : null, degraded),
           },
           status: 200,
+          ttlOverride: degraded ? 60 : undefined,
         };
       });
     }
@@ -346,7 +371,8 @@ export default {
       if (!SEQ_RE.test(seq)) {
         return jsonResponse({ ok: false, error: 'invalid_seq' }, 400, allowedOrigin, 'no-store');
       }
-      return handleWithCache(request, ctx, 1800, allowedOrigin, async () => {
+      const cacheUrl = `${url.origin}${url.pathname}?seq=${encodeURIComponent(seq)}`;
+      return handleWithCache(cacheUrl, ctx, 1800, allowedOrigin, async () => {
         const res = await fuyaoGet(apiKey, '/api/news/notice/detail', { seq });
         if (res.dailyLimited) {
           console.log(JSON.stringify({ event: 'daily_limited', route: 'notice-detail', seq }));
@@ -364,7 +390,8 @@ export default {
       if (!THSCODE_RE.test(thscode)) {
         return jsonResponse({ ok: false, error: 'invalid_thscode' }, 400, allowedOrigin, 'no-store');
       }
-      return handleWithCache(request, ctx, 21600, allowedOrigin, async () => {
+      const cacheUrl = `${url.origin}${url.pathname}?thscode=${encodeURIComponent(thscode)}`;
+      return handleWithCache(cacheUrl, ctx, 21600, allowedOrigin, async () => {
         const [holdingsRes, holdersRes] = await Promise.all([
           fuyaoGet(apiKey, '/api/fund/portfolio/holdings', { thscode }),
           fuyaoGet(apiKey, '/api/fund/holders/detail', { thscode }),
@@ -376,6 +403,7 @@ export default {
         if (!holdingsRes.ok && !holdersRes.ok) {
           return { body: { ok: false, error: holdingsRes.error ?? holdersRes.error ?? 'upstream_failed' }, status: 502, ttlOverride: 30 };
         }
+        const degraded = !holdingsRes.ok || !holdersRes.ok;
         return {
           body: {
             ok: true,
@@ -383,9 +411,11 @@ export default {
               thscode,
               holdingsRes.ok ? holdingsRes.data : null,
               holdersRes.ok ? holdersRes.data : null,
+              degraded,
             ),
           },
           status: 200,
+          ttlOverride: degraded ? 60 : undefined,
         };
       });
     }

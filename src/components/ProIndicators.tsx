@@ -5,7 +5,9 @@ export type Settings = Record<string, { visible?: boolean; calcParams?: number[]
 export const settingsKey = 'mingjing.pro.indicators.v1';
 export function readSettings(): Settings {
   try {
-    return JSON.parse(localStorage.getItem(settingsKey) ?? '{}') ?? {};
+    const parsed = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Settings;
+    return {};
   } catch {
     return {};
   }
@@ -77,10 +79,16 @@ export function ProIndicators({
             const len = chart?.getIndicators({ name: edit })[0]?.calcParams.length;
             const variable = ['MA', 'EMA', 'VOL', 'RSI', 'WR'].includes(edit);
             if (
-              (variable ? params.length > 8 : params.length !== len) ||
+              (variable ? params.length > 8 : len === undefined || params.length !== len) ||
               params.some((p, i) => !(p > 0 && p <= 5000 && (Number.isInteger(p) || (edit === 'BOLL' && i === 1))))
             ) {
-              setError(variable ? '请输入 1–8 个正整数' : '请核对 ' + len + ' 个参数');
+              setError(
+                variable
+                  ? '请输入 1–8 个正整数'
+                  : len !== undefined
+                  ? '请核对 ' + len + ' 个参数'
+                  : '暂无法核对该指标参数数量，请重试',
+              );
               return;
             }
             change(edit, { calcParams: params });

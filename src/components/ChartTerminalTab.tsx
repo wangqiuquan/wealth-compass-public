@@ -1,4 +1,4 @@
-import { acceptsQuote, analysisStamp, mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
+import { acceptsQuote, analysisStamp, hasOverlapDrift, mergeBars, preciseDaily, quoteDay, quoteStatus, useAutoRefresh, useFeed } from '../services/live';
 import MarketDepth from './MarketDepth';
 import { ChartEvents } from './ChartEvents';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -34,6 +34,7 @@ import {
   fetchLiveEtfProfile,
   fetchLiveNoticeDetail,
   fetchLiveStockIntel,
+  getEtfProfilesPctUnit,
 } from '../services/fuyaoProxy';
 import type { TabKey } from '../App';
 import { chgClass, fmtNum, fmtPct, fmtYi, tempColor } from '../format';
@@ -49,6 +50,7 @@ import {
   fetchStockNotices,
   fetchStockReports,
   fetchZzshareValuationHistory,
+  inferIsEtf,
   searchAShareAndEtf,
   type IntradayResult,
   type KlineBar,
@@ -148,11 +150,33 @@ function MastersRoundtableBlock({
   const winTxt =
     g12 && o12
       ? `格雷厄姆 ${fmtStatPct(g12.winRate)} · 欧奈尔 ${fmtStatPct(o12.winRate)}`
-      : '格雷厄姆 51.0% · 欧奈尔 48.7%';
+      : g12
+      ? `格雷厄姆 ${fmtStatPct(g12.winRate)}`
+      : o12
+      ? `欧奈尔 ${fmtStatPct(o12.winRate)}`
+      : '暂无样本';
   const ddTxt =
     g12 && o12
       ? `${fmtStatPct(g12.avgDd)} ~ ${fmtStatPct(o12.avgDd)}`
-      : '-26.5% ~ -32.9%';
+      : g12?.avgDd != null
+      ? fmtStatPct(g12.avgDd)
+      : o12?.avgDd != null
+      ? fmtStatPct(o12.avgDd)
+      : '—';
+  const winRates = [g12?.winRate, o12?.winRate].filter((x): x is number => x != null && Number.isFinite(x));
+  const winRangeTxt =
+    winRates.length >= 2
+      ? `${fmtStatPct(Math.min(...winRates))}–${fmtStatPct(Math.max(...winRates))}`
+      : winRates.length === 1
+      ? fmtStatPct(winRates[0])
+      : '待更新';
+  const settledCount = valSummary?.settledForwardCount ?? 0;
+  const forwardStatusTxt =
+    valSummary === null
+      ? '前向跟踪统计加载中。'
+      : settledCount > 0
+      ? `上线后无幸存者偏差的前向跟踪已到期结算 ${settledCount} 条。`
+      : '上线后无幸存者偏差的前向跟踪尚未到期结算。';
   const colsClass = report.mode === 'etf' ? 'masters-grid-3' : 'masters-grid-6';
   return (
     <div className="sheet-section masters-section">
@@ -257,8 +281,8 @@ function MastersRoundtableBlock({
               <strong>明确失灵与风险边界</strong>
               <ul>
                 <li>
-                  12M 跑赢基准胜率仅约 48.7%–51.0%（接近抛硬币）；平均超额（如{' '}
-                  {g12 ? fmtStatPct(g12.avgExcess, true) : '+11.5%'}）受精选池幸存者偏差与少数大牛股右尾拉动。
+                  12M 跑赢基准胜率{winRates.length > 0 ? `约 ${winRangeTxt}` : '暂缺'}（接近抛硬币）；平均超额（如{' '}
+                  {g12 ? fmtStatPct(g12.avgExcess, true) : '暂缺'}）受精选池幸存者偏差与少数大牛股右尾拉动。
                 </li>
                 <li>
                   防不住低估值陷阱：同池 {SAME_POOL_EMPIRICAL.samples12m} 个 12M 扩展窗口样本中，低 PE 高分组中位收益{' '}
@@ -267,7 +291,7 @@ function MastersRoundtableBlock({
                   {g12?.worst ? `（最差案例如 ${g12.worst.name} ${fmtStatPct(g12.worst.excess, true)}）` : ''}。
                 </li>
                 <li>
-                  上线后无幸存者偏差的前向跟踪尚未到期结算；且财务指标无法识别管理层诚信、政策剧变与护城河瓦解。
+                  {forwardStatusTxt}且财务指标无法识别管理层诚信、政策剧变与护城河瓦解。
                 </li>
               </ul>
             </div>
@@ -570,12 +594,15 @@ export function ChartTerminalTab({
   const [stockNews, setStockNews] = useState<StockNewsItem[]>([]);
   const [loadingIntel, setLoadingIntel] = useState(false);
   const [etfProfile, setEtfProfile] = useState<EtfProfileItem | null>(null);
+  const [etfProfilePctUnit, setEtfProfilePctUnit] = useState<string | null>(null);
   const [etfProfileLoading, setEtfProfileLoading] = useState(false);
   const [fuyaoIntel, setFuyaoIntel] = useState<LiveFuyaoStockIntel | null>(null);
   const [noticeDetails, setNoticeDetails] = useState<Record<string, LiveFuyaoNoticeDetail>>({});
   const [loadingNoticeSeq, setLoadingNoticeSeq] = useState<string | null>(null);
   const [expandedNoticeSeq, setExpandedNoticeSeq] = useState<string | null>(null);
   const prevIntelCodeRef = useRef<string>('');
+  const targetCodeRef = useRef<string>(target.code);
+  targetCodeRef.current = target.code;
   const [costDraft, setCostDraft] = useState('');
   const [loadingChart, setLoadingChart] = useState(true);
   const [loadingAnalysis, setLoadingAnalysis] = useState(true);
@@ -674,7 +701,7 @@ export function ChartTerminalTab({
     setDividends([]);
     setValHistory([]);
   }, [target.secid]);
-  useFeed(liveKey+'/basis/'+(quote?.tradeDate || ''), 600, autoRefresh, async current => {
+  useFeed(liveKey+'/basis', 600, autoRefresh, async current => {
     const hasCuratedVal =
       !target.isEtf &&
       globalSnap?.stocks.some(
@@ -768,12 +795,14 @@ export function ChartTerminalTab({
       fetchEtfProfilesMap()
         .then(async (map) => {
           if (!alive) return;
+          setEtfProfilePctUnit(getEtfProfilesPctUnit());
           const snapItem = map?.[target.code] ?? null;
           if (snapItem && (snapItem.top_holdings?.length || snapItem.holders)) {
             setEtfProfile(snapItem);
             setEtfProfileLoading(false);
             return;
           }
+          setEtfProfilePctUnit(null);
           const liveItem = await fetchLiveEtfProfile(target.code, target.exch);
           if (!alive) return;
           setEtfProfile(liveItem);
@@ -803,14 +832,17 @@ export function ChartTerminalTab({
       setExpandedNoticeSeq(null);
       return;
     }
+    const reqCode = target.code;
     setExpandedNoticeSeq(seq);
     if (noticeDetails[seq]) return;
     setLoadingNoticeSeq(seq);
     fetchLiveNoticeDetail(seq)
       .then((detail) => {
+        if (targetCodeRef.current !== reqCode) return;
         if (detail) setNoticeDetails((prev) => ({ ...prev, [seq]: detail }));
       })
       .finally(() => {
+        if (targetCodeRef.current !== reqCode) return;
         setLoadingNoticeSeq((cur) => (cur === seq ? null : cur));
       });
   };
@@ -824,7 +856,10 @@ export function ChartTerminalTab({
     setLoadingChart(true); setChartErr(null);
   },[chartKey]);
 
-  useFeed(liveKey+'/'+chartKey, timeframe==='intraday'? 10 : 15,autoRefresh,async current => {
+  const rawBarsRef = useRef<KlineBar[]>(rawBars);
+  rawBarsRef.current = rawBars;
+
+  useFeed(liveKey+'/'+chartKey, timeframe==='intraday'? 10 : 15,autoRefresh,async (current, signal) => {
     const first = loadedKey.current !== chartKey;
     try {
       if (timeframe === 'intraday') {
@@ -836,17 +871,28 @@ export function ChartTerminalTab({
         const spec = TIMEFRAMES.find(t=>t.key===timeframe)!;
         const full = fullHistory && Number(timeframe)>=101;
         const next = full && first
-          ? await fetchFullKline(target.secid, Number(timeframe) as 101|102|103,fqt)
+          ? await fetchFullKline(target.secid, Number(timeframe) as 101|102|103,fqt,signal)
           : await fetchKline(target.secid,Number(timeframe),fqt,first?spec.limit:12);
         if (!current()) return;
         if (!next.length) throw new Error('未返回 K 线');
-        setBars(prev => first ? next : mergeBars(prev,next));
-        if (timeframe==='101' && fqt===1) setDailyBars(prev=>mergeBars(prev,next).slice(-420));
-        if (timeframe==='102' && fqt===1) setWeeklyBars(prev=>mergeBars(prev,next).slice(-265));
+        if (!first && hasOverlapDrift(rawBarsRef.current, next)) {
+          const refreshed = full
+            ? await fetchFullKline(target.secid, Number(timeframe) as 101|102|103, fqt, signal)
+            : await fetchKline(target.secid, Number(timeframe), fqt, spec.limit);
+          if (!current()) return;
+          setBars(refreshed);
+          if (timeframe==='101' && fqt===1) setDailyBars(refreshed.slice(-420));
+          if (timeframe==='102' && fqt===1) setWeeklyBars(refreshed.slice(-265));
+        } else {
+          setBars(prev => first ? next : mergeBars(prev,next));
+          if (timeframe==='101' && fqt===1) setDailyBars(prev=>mergeBars(prev,next).slice(-420));
+          if (timeframe==='102' && fqt===1) setWeeklyBars(prev=>mergeBars(prev,next).slice(-265));
+        }
       }
       loadedKey.current = chartKey;
       setChartErr(null);
     } catch(e) {
+      if ((e as { name?: string })?.name === 'AbortError' || signal.aborted) return;
       if (current()) setChartErr(first ? '图表暂缺，可切换分时或稍后重试' : '图表更新失败，保留上次数据');
       return false;
     } finally {
@@ -855,6 +901,7 @@ export function ChartTerminalTab({
   });
 
   const updateSeries = useRef<((next: KlineBar[], trend: IntradayResult | null)=>void) | null>(null);
+  const priceSeriesRef = useRef<ISeriesApi<'Candlestick'> | ISeriesApi<'Area'> | null>(null);
   const ready = loadedKey.current === chartKey ? Boolean(intraday?.points.length || bars.length)
     : quoteOnly && bars.length === 1;
   const sessionDate = intraday?.points[0]?.label.slice(0,10);
@@ -874,7 +921,8 @@ export function ChartTerminalTab({
     const border = darkMode ? '#2E3238' : '#E4DFD5';
     const upColor = darkMode ? '#E05248' : '#B83227';
     const downColor = darkMode ? '#2E9D76' : '#1B6B4F';
-    const dec = quote?.decimals ?? (target.isEtf ? 3 : 2);
+    // Use stable default decimals during chart creation so quote arrival never destroys/rebuilds the chart.
+    const initDec = target.isEtf ? 3 : 2;
 
     const chart: IChartApi = createChart(el, {
       width: el.clientWidth,
@@ -918,7 +966,7 @@ export function ChartTerminalTab({
         topColor: darkMode ? 'rgba(230,201,138,0.20)' : 'rgba(20,20,19,0.10)',
         bottomColor: 'rgba(20,20,19,0.01)',
         lineWidth: 2,
-        priceFormat: { type: 'price', precision: dec, minMove: 1 / Math.pow(10, dec) },
+        priceFormat: { type: 'price', precision: initDec, minMove: 1 / Math.pow(10, initDec) },
       });
       areaSeries.setData(intraday.points.map((p) => ({ time: p.time as Time, value: p.price })));
       priceSeries = areaSeries;
@@ -999,7 +1047,7 @@ export function ChartTerminalTab({
         borderDownColor: downColor,
         wickUpColor: upColor,
         wickDownColor: downColor,
-        priceFormat: { type: 'price', precision: dec, minMove: 1 / Math.pow(10, dec) },
+        priceFormat: { type: 'price', precision: initDec, minMove: 1 / Math.pow(10, initDec) },
       });
       candle.setData(
         bars.map((b) => ({
@@ -1130,12 +1178,21 @@ export function ChartTerminalTab({
         const s12 = subChart.addSeries(LineSeries, { color: darkMode ? '#61AFEF' : '#1D4E68', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
         const s24 = subChart.addSeries(LineSeries, { color: darkMode ? '#E06C75' : '#8C2D19', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
         draw(bars => {
-          const r6 = calcRSI(bars, 6);
-          const r12 = calcRSI(bars, 12);
-          const r24 = calcRSI(bars, 24);
-          s6.setData(r6.map((x) => ({ time: x.time as Time, value: x.value })));
-          s12.setData(r12.map((x) => ({ time: x.time as Time, value: x.value })));
-          s24.setData(r24.map((x) => ({ time: x.time as Time, value: x.value })));
+          // Align RSI points to main chart logical indices by prepending whitespace { time } entries.
+          const alignRsi = (pts: ReturnType<typeof calcRSI>) => {
+            if (!pts.length) return [] as Array<{ time: Time } | { time: Time; value: number }>;
+            const firstTime = pts[0].time;
+            const out: Array<{ time: Time } | { time: Time; value: number }> = [];
+            for (const b of bars) {
+              if (b.time < firstTime) out.push({ time: b.time as Time });
+              else break;
+            }
+            for (const x of pts) out.push({ time: x.time as Time, value: x.value });
+            return out;
+          };
+          s6.setData(alignRsi(calcRSI(bars, 6)));
+          s12.setData(alignRsi(calcRSI(bars, 12)));
+          s24.setData(alignRsi(calcRSI(bars, 24)));
         });
         s12.createPriceLine({ price: 70, color: `${upColor}88`, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
         s12.createPriceLine({ price: 30, color: `${downColor}88`, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
@@ -1163,7 +1220,7 @@ export function ChartTerminalTab({
     } else {
       chart.timeScale().fitContent();
     }
-    void priceSeries;
+    priceSeriesRef.current = priceSeries;
     updateSeries.current = (rows, trend) => {
       if (trend) {
         trend.points.forEach(p => ptByTime.set(p.time,p));
@@ -1183,12 +1240,20 @@ export function ChartTerminalTab({
 
     return () => {
       ro.disconnect();
+      priceSeriesRef.current = null;
       updateSeries.current=null;
       eventChart.current=null;
       chart.remove();
       if (subChart) subChart.remove();
     };
-  }, [ready,chartKey,sessionDate,quoteOnly,darkMode,showMA,showBoll,showVol,subPane,quote?.decimals,target.isEtf]);
+  }, [ready,chartKey,sessionDate,quoteOnly,darkMode,showMA,showBoll,showVol,subPane,target.isEtf]);
+  // Update price precision in place when live quote arrives without recreating the chart instance.
+  useEffect(() => {
+    const s = priceSeriesRef.current;
+    const d = quote?.decimals;
+    if (!s || d == null) return;
+    s.applyOptions({ priceFormat: { type: 'price', precision: d, minMove: 1 / Math.pow(10, d) } });
+  }, [quote?.decimals]);
   useEffect(() => { if (ready) updateSeries.current?.(bars,intraday); },[bars,intraday,ready]);
 
   // Derived analyses
@@ -1862,8 +1927,6 @@ export function ChartTerminalTab({
                         <strong className="mono">
                           {etfProfile.stock_ratio_pct !== null
                             ? `${etfProfile.stock_ratio_pct.toFixed(1)}%`
-                            : etfProfile.total_stock_ratio_pct !== null
-                            ? `${etfProfile.total_stock_ratio_pct.toFixed(1)}%`
                             : '—'}
                         </strong>
                       </div>
@@ -1877,7 +1940,7 @@ export function ChartTerminalTab({
                         <span>前十集中度</span>
                         <strong className="mono">
                           {etfProfile.concentration_ratio !== null
-                            ? `${(etfProfile.concentration_ratio <= 1 ? etfProfile.concentration_ratio * 100 : etfProfile.concentration_ratio).toFixed(1)}%`
+                            ? `${(etfProfilePctUnit !== 'pct' && etfProfile.concentration_ratio <= 1 ? etfProfile.concentration_ratio * 100 : etfProfile.concentration_ratio).toFixed(1)}%`
                             : '—'}
                         </strong>
                       </div>
@@ -1909,10 +1972,17 @@ export function ChartTerminalTab({
                     {etfProfile.top_holdings.length > 0 && (
                       <div className="etf-holdings-grid">
                         {etfProfile.top_holdings.map((hd, idx) => {
-                          const canJump = /^\d{6}$/.test(hd.ticker) && /\.(SH|SZ)$/i.test(hd.thscode);
+                          const isBondOrCash = /债|bond|货币|回购/i.test(hd.asset_type || '') || /^(019|010|11|12)\d{4}$/.test(hd.ticker || '');
+                          const canJump = !isBondOrCash && /^\d{6}$/.test(hd.ticker) && /\.(SH|SZ)$/i.test(hd.thscode);
                           const exchJump = (hd.thscode.split('.')[1]?.toUpperCase() === 'SH' ? 'SH' : 'SZ') as 'SH' | 'SZ';
                           const secidJump = `${exchJump === 'SH' ? '1' : '0'}.${hd.ticker}`;
-                          const ratio = hd.hold_ratio ?? hd.market_value_rate_pct;
+                          const mvPct =
+                            hd.market_value_rate_pct !== null && hd.market_value_rate_pct !== undefined
+                              ? etfProfilePctUnit !== 'pct' && hd.market_value_rate_pct <= 1
+                                ? hd.market_value_rate_pct * 100
+                                : hd.market_value_rate_pct
+                              : null;
+                          const ratio = hd.hold_ratio ?? mvPct;
                           return (
                             <button
                               key={`${hd.thscode || hd.ticker}-${idx}`}
@@ -1926,7 +1996,7 @@ export function ChartTerminalTab({
                                   name: hd.stock_name,
                                   secid: secidJump,
                                   exch: exchJump,
-                                  isEtf: false,
+                                  isEtf: inferIsEtf(hd.ticker, hd.stock_name),
                                 });
                               }}
                             >

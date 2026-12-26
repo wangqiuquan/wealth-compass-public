@@ -24,7 +24,7 @@ import os
 import re
 import sys
 import time
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta, timezone
@@ -356,12 +356,43 @@ def _local_tag(tag: str) -> str:
     return tag.split("}", 1)[-1].lower() if "}" in tag else tag.lower()
 
 
+def _resolve_rsshub_bases(cfg: dict[str, Any]) -> list[str]:
+    """Return ordered deduplicated RSSHub base URLs from RSSHUB_BASE_URL + config defaults."""
+    raw_env = os.getenv("RSSHUB_BASE_URL", "").strip()
+    bases: list[str] = []
+    if raw_env:
+        for part in raw_env.split(","):
+            b = part.strip().rstrip("/")
+            if b and b not in bases:
+                bases.append(b)
+    for part in cfg.get("default_rsshub_instances") or []:
+        b = str(part).strip().rstrip("/")
+        if b and b not in bases:
+            bases.append(b)
+    return bases
+
+
+def _rsshub_candidate_urls(original_url: str, bases: list[str]) -> list[str]:
+    """Rewrite a feed URL's scheme+host across fallback RSSHub bases while preserving path/query."""
+    parsed = urlparse(original_url)
+    path_and_query = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    urls: list[str] = []
+    for base in bases:
+        cand = f"{base.rstrip('/')}{path_and_query}"
+        if cand not in urls:
+            urls.append(cand)
+    if original_url not in urls:
+        urls.append(original_url)
+    return urls
+
+
 def _http_get(
     client: httpx.Client,
     url: str,
     *,
     headers: dict[str, str] | None = None,
     retries: int = 2,
+    backoff_base: float = 0.4,
 ) -> httpx.Response:
     last_err: Exception | None = None
     for attempt in range(retries + 1):
@@ -377,9 +408,9 @@ def _http_get(
             if status in {401, 403, 404, 429}:
                 break
             if status == 503:
-                time.sleep(0.8 * (attempt + 1))
+                time.sleep(max(0.8, backoff_base * 2) * (2 ** attempt))
             else:
-                time.sleep(0.4 * (attempt + 1))
+                time.sleep(backoff_base * (2 ** attempt))
     assert last_err is not None
     raise last_err
 
@@ -1899,14 +1930,27 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
     raw: list[dict[str, Any]] = []
     health: dict[str, dict[str, Any]] = {}
 
+    rsshub_bases = _resolve_rsshub_bases(cfg)
+    yt_headers = {
+        "Accept": "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
+        "Cache-Control": "no-cache",
+    }
+
     with httpx.Client(timeout=18.0, headers=headers, follow_redirects=True) as client:
         # 1. YouTube official Atom RSS (10 verified channels, sponsor-stripped)
         for ch_idx, ch in enumerate(cfg.get("youtube_channels") or []):
             if ch_idx > 0:
-                time.sleep(0.5)
+                time.sleep(0.8)
             cid = ch["channel_id"]
             try:
-                r = _http_get(client, f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", retries=2)
+                r = _http_get(
+                    client,
+                    f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}",
+                    headers=yt_headers,
+                    retries=2,
+                    backoff_base=1.0,
+                )
                 vids = parse_youtube_atom(r.text)[:6]
                 kept = 0
                 for v in vids:
@@ -1930,12 +1974,24 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001
                 health[ch["id"]] = {"name": f"YT·{ch['name']}", "status": "error", "count": 0, "error": type(exc).__name__}
 
-        # 2. Xueqiu curated author + strictly filtered hot deep articles
+        # 2. Xueqiu curated author + strictly filtered hot deep articles (reuses RSSHUB_BASE_URL + fallback instances)
         for xq in cfg.get("xueqiu_feeds") or []:
             strict = bool(xq.get("strict_filter", True))
             try:
-                r = _http_get(client, xq["url"], retries=1)
-                entries = parse_rss_or_atom(r.text)[:20]
+                entries: list[dict[str, Any]] | None = None
+                last_exc: Exception | None = None
+                for cand_url in _rsshub_candidate_urls(xq["url"], rsshub_bases):
+                    try:
+                        r = _http_get(client, cand_url, retries=1)
+                        entries = parse_rss_or_atom(r.text)[:20]
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        last_exc = exc
+                        status = getattr(getattr(exc, "response", None), "status_code", None)
+                        if status in {403, 429}:
+                            continue
+                if entries is None:
+                    raise last_exc or RuntimeError("no_rsshub_instance")
                 kept = 0
                 for e in entries:
                     clean_body = clean_xueqiu_text(e.get("body") or "")
@@ -1978,8 +2034,7 @@ def build_news_snapshot(*, rebuild: bool = False) -> dict[str, Any]:
             x_rows, x_errs = fetch_x_via_official_api(client, x_bearer, x_handles)
         else:
             x_engine = "rsshub_custom" if custom_rsshub else "rsshub_community"
-            bases = [custom_rsshub] if custom_rsshub else list(cfg.get("default_rsshub_instances") or [])
-            x_rows, x_errs = fetch_x_via_rsshub(client, bases, x_handles)
+            x_rows, x_errs = fetch_x_via_rsshub(client, rsshub_bases, x_handles)
 
         x_rows, fx_ok = curate_x_posts(client, x_rows, x_handles, cfg.get("x_article_picks") or [])
 

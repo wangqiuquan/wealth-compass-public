@@ -246,10 +246,52 @@ def write_global_snapshot_atomic(snapshot: dict[str, Any], target_path: Path = O
                 if key in target - fresh:
                     snapshot["stocks"].append({**row,"stale":True})
             snapshot["meta"]["stock_count"] = len(snapshot["stocks"])
-            old_dt = str((old.get("meta") or {}).get("latest_date") or "")
-            new_dt = str((snapshot.get("meta") or {}).get("latest_date") or "")
-            if old_dt and new_dt and new_dt < old_dt:
-                raise RuntimeError(f"Refusing to regress global snapshot date from {old_dt} to {new_dt}")
+            old_meta = old.get("meta") or {}
+            new_meta = snapshot.setdefault("meta", {})
+            stale_sections: list[str] = list(new_meta.get("stale_sections") or [])
+
+            # Inherit prior market breadth if both breadth sources failed / returned incomplete universe
+            old_breadth = old.get("breadth") if isinstance(old.get("breadth"), dict) else None
+            new_breadth = snapshot.get("breadth") if isinstance(snapshot.get("breadth"), dict) else None
+            if (
+                old_breadth is not None
+                and new_breadth is not None
+                and int(new_breadth.get("total_stocks") or 0) < 3000
+                and int(old_breadth.get("total_stocks") or 0) >= 3000
+            ):
+                snapshot["breadth"] = {**old_breadth, "stale": True}
+                if "breadth" not in stale_sections:
+                    stale_sections.append("breadth")
+
+            # Inherit prior US CNN Fear & Greed if upstream returned unavailable
+            old_us = old.get("us_sentiment") if isinstance(old.get("us_sentiment"), dict) else None
+            new_us = snapshot.get("us_sentiment") if isinstance(snapshot.get("us_sentiment"), dict) else None
+            if (
+                old_us is not None
+                and new_us is not None
+                and str(new_us.get("rating_en") or "") == "unavailable"
+                and str(old_us.get("rating_en") or "") not in ("", "unavailable")
+            ):
+                snapshot["us_sentiment"] = {**old_us, "stale": True}
+                if "us_sentiment" not in stale_sections:
+                    stale_sections.append("us_sentiment")
+
+            if stale_sections:
+                new_meta["stale_sections"] = stale_sections
+
+            # Compare ashare_trade_date (decoupled from 24/7 crypto) to avoid weekend BTC date regressions
+            old_ashare_dt = str(old_meta.get("ashare_trade_date") or "")
+            new_ashare_dt = str(new_meta.get("ashare_trade_date") or "")
+            if old_ashare_dt and new_ashare_dt:
+                if new_ashare_dt < old_ashare_dt:
+                    raise RuntimeError(
+                        f"Refusing to regress global snapshot ashare_trade_date from {old_ashare_dt} to {new_ashare_dt}"
+                    )
+            else:
+                old_dt = str(old_meta.get("latest_date") or "")
+                new_dt = str(new_meta.get("latest_date") or "")
+                if old_dt and new_dt and new_dt < old_dt:
+                    raise RuntimeError(f"Refusing to regress global snapshot date from {old_dt} to {new_dt}")
         except json.JSONDecodeError:
             pass
     tmp = target_path.with_suffix(".json.tmp")
@@ -267,11 +309,14 @@ def build_global_snapshot() -> dict[str, Any]:
         us_sentiment = fetch_cnn_fear_greed(client)
 
     ashare = core.build_snapshot()
+    # Exclude 24/7 crypto (e.g. BTC-USD) so weekend crypto fetches never skew equity snapshot dates
+    date_candidates = [
+        str(ashare["meta"].get("latest_trade_date") or ""),
+        *[str(a.get("date") or "") for a in global_assets if a.get("date") and a.get("id") != "btc"],
+        str(us_sentiment.get("date") or ""),
+    ]
     latest_date = max(
-        [str(ashare["meta"].get("latest_trade_date") or "")]
-        + [str(a.get("date") or "") for a in global_assets if a.get("date")]
-        + [str(us_sentiment.get("date") or "")],
-        default=now_bj.strftime("%Y-%m-%d"),
+        [d for d in date_candidates if d] or [now_bj.strftime("%Y-%m-%d")],
     )
 
     return {

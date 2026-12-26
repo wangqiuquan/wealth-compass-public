@@ -88,6 +88,7 @@ function fmtYiSigned(v: number | null | undefined): string {
 function formatDjRatio(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v) || v === 0) return '—';
   const pct = Math.abs(v) < 1 ? v * 100 : v;
+  if (!Number.isFinite(pct) || Math.abs(pct) > 1000) return '—';
   return `${pct.toFixed(2)}%`;
 }
 
@@ -264,6 +265,15 @@ function ErpInteractiveChart({ erp }: { erp: GlobalSnapshot['erp'] }) {
           const idx = Math.max(0, Math.min(series.length - 1, Math.round(t * (series.length - 1))));
           setHoverIdx(idx);
         }}
+        onTouchMove={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((touch.clientX - rect.left) / rect.width) * chart.W;
+          const t = (relX - chart.padL) / chart.innerW;
+          const idx = Math.max(0, Math.min(series.length - 1, Math.round(t * (series.length - 1))));
+          setHoverIdx(idx);
+        }}
       >
         {chart.ticks.map((v, i) => {
           const y = chart.yOf(v);
@@ -396,6 +406,15 @@ function UsFearGreedChart({ sentiment }: { sentiment: GlobalSnapshot['us_sentime
           const idx = Math.max(0, Math.min(series.length - 1, Math.round(t * (series.length - 1))));
           setHoverIdx(idx);
         }}
+        onTouchMove={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((touch.clientX - rect.left) / rect.width) * chart.W;
+          const t = (relX - chart.padL) / chart.innerW;
+          const idx = Math.max(0, Math.min(series.length - 1, Math.round(t * (series.length - 1))));
+          setHoverIdx(idx);
+        }}
       >
         <rect x={chart.padL} y={chart.yOf(100)} width={chart.innerW} height={chart.yOf(75) - chart.yOf(100)} fill="rgba(140, 45, 25, 0.04)" />
         <rect x={chart.padL} y={chart.yOf(25)} width={chart.innerW} height={chart.yOf(0) - chart.yOf(25)} fill="rgba(29, 78, 104, 0.045)" />
@@ -519,6 +538,7 @@ export function GlobalMarketsTab({ globalSnap, thsPulse = null, onJump, onOpenCh
   const { thermometer, erp, treasury, breadth, margin, us_sentiment: usSent, global_assets: globalAssets, indices } = globalSnap;
 
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [activeAnchor, setActiveAnchor] = useState('sec-ashare-thermo');
   const [assetGroup, setAssetGroup] = useState<AssetGroupFilter>('all');
   const [idxGroup, setIdxGroup] = useState<IndexGroupFilter>('all');
   const [idxQuery, setIdxQuery] = useState('');
@@ -574,6 +594,7 @@ export function GlobalMarketsTab({ globalSnap, thsPulse = null, onJump, onOpenCh
   };
 
   const scrollTo = (id: string) => {
+    setActiveAnchor(id);
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -639,12 +660,24 @@ export function GlobalMarketsTab({ globalSnap, thsPulse = null, onJump, onOpenCh
       {/* Section Jump Bar */}
       <nav className="anchor-strip" aria-label="页面跳转">
         <div className="text-tabs">
-          <button type="button" className="text-tab active" onClick={() => scrollTo('sec-ashare-thermo')}>A股温度计</button>
-          <button type="button" className="text-tab" onClick={() => scrollTo('sec-ths-pulse')}>情绪与龙虎榜</button>
-          <button type="button" className="text-tab" onClick={() => scrollTo('sec-erp')}>股债性价比与国债</button>
-          <button type="button" className="text-tab" onClick={() => scrollTo('sec-us-sentiment')}>美股情绪</button>
-          <button type="button" className="text-tab" onClick={() => scrollTo('sec-global-assets')}>{globalAssets.length} 项全球资产</button>
-          <button type="button" className="text-tab" onClick={() => scrollTo('sec-indices')}>{indices.length} 只指数估值</button>
+          {([
+            ['sec-ashare-thermo', 'A股温度计'],
+            ['sec-ths-pulse', '情绪与龙虎榜'],
+            ['sec-erp', '股债性价比与国债'],
+            ['sec-us-sentiment', '美股情绪'],
+            ['sec-global-assets', `${globalAssets.length} 项全球资产`],
+            ['sec-indices', `${indices.length} 只指数估值`],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`text-tab ${activeAnchor === id ? 'active' : ''}`}
+              aria-current={activeAnchor === id ? 'location' : undefined}
+              onClick={() => scrollTo(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>公司与价值 →</button>
       </nav>
@@ -663,7 +696,7 @@ export function GlobalMarketsTab({ globalSnap, thsPulse = null, onJump, onOpenCh
           </div>
         </div>
         <button type="button" className="btn-soft" onClick={() => onJump('stocks')}>
-          查看 150 家公司档案 →
+          查看 {globalSnap.stocks.length} 家公司档案 →
         </button>
       </section>
 
@@ -1051,24 +1084,54 @@ export function GlobalMarketsTab({ globalSnap, thsPulse = null, onJump, onOpenCh
                 <th>指数</th>
                 <th>信号</th>
                 <th className="num">PE</th>
-                <th className="sortable" onClick={() => onIdxSort('pe_pct')}>
-                  PE 分位 {idxSortKey === 'pe_pct' ? (idxSortAsc ? '↑' : '↓') : ''}
+                <th
+                  className="sortable"
+                  aria-sort={idxSortKey === 'pe_pct' ? (idxSortAsc ? 'ascending' : 'descending') : 'none'}
+                >
+                  <button type="button" className="th-sort-btn" onClick={() => onIdxSort('pe_pct')}>
+                    PE 分位 {idxSortKey === 'pe_pct' ? (idxSortAsc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
                 <th className="num">PB</th>
-                <th className="sortable" onClick={() => onIdxSort('pb_pct')}>
-                  PB 分位 {idxSortKey === 'pb_pct' ? (idxSortAsc ? '↑' : '↓') : ''}
+                <th
+                  className="sortable"
+                  aria-sort={idxSortKey === 'pb_pct' ? (idxSortAsc ? 'ascending' : 'descending') : 'none'}
+                >
+                  <button type="button" className="th-sort-btn" onClick={() => onIdxSort('pb_pct')}>
+                    PB 分位 {idxSortKey === 'pb_pct' ? (idxSortAsc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
-                <th className="num sortable" onClick={() => onIdxSort('dividend_yield')}>
-                  股息 {idxSortKey === 'dividend_yield' ? (idxSortAsc ? '↑' : '↓') : ''}
+                <th
+                  className="num sortable"
+                  aria-sort={idxSortKey === 'dividend_yield' ? (idxSortAsc ? 'ascending' : 'descending') : 'none'}
+                >
+                  <button type="button" className="th-sort-btn" onClick={() => onIdxSort('dividend_yield')}>
+                    股息 {idxSortKey === 'dividend_yield' ? (idxSortAsc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
-                <th className="num sortable" onClick={() => onIdxSort('roe')}>
-                  ROE {idxSortKey === 'roe' ? (idxSortAsc ? '↑' : '↓') : ''}
+                <th
+                  className="num sortable"
+                  aria-sort={idxSortKey === 'roe' ? (idxSortAsc ? 'ascending' : 'descending') : 'none'}
+                >
+                  <button type="button" className="th-sort-btn" onClick={() => onIdxSort('roe')}>
+                    ROE {idxSortKey === 'roe' ? (idxSortAsc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
-                <th className="num sortable" onClick={() => onIdxSort('change_1d')}>
-                  日涨跌 {idxSortKey === 'change_1d' ? (idxSortAsc ? '↑' : '↓') : ''}
+                <th
+                  className="num sortable"
+                  aria-sort={idxSortKey === 'change_1d' ? (idxSortAsc ? 'ascending' : 'descending') : 'none'}
+                >
+                  <button type="button" className="th-sort-btn" onClick={() => onIdxSort('change_1d')}>
+                    日涨跌 {idxSortKey === 'change_1d' ? (idxSortAsc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
-                <th className="num sortable" onClick={() => onIdxSort('change_ytd')}>
-                  今年 {idxSortKey === 'change_ytd' ? (idxSortAsc ? '↑' : '↓') : ''}
+                <th
+                  className="num sortable"
+                  aria-sort={idxSortKey === 'change_ytd' ? (idxSortAsc ? 'ascending' : 'descending') : 'none'}
+                >
+                  <button type="button" className="th-sort-btn" onClick={() => onIdxSort('change_ytd')}>
+                    今年 {idxSortKey === 'change_ytd' ? (idxSortAsc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
                 <th>均线位置</th>
               </tr>

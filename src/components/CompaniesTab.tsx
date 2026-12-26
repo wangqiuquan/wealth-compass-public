@@ -187,6 +187,15 @@ function PeOrPriceChannelChart({ stock }: { stock: StockItem }) {
           const idx = Math.max(0, Math.min(pts.length - 1, Math.round(t * (pts.length - 1))));
           setHoverIdx(idx);
         }}
+        onTouchMove={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((touch.clientX - rect.left) / rect.width) * chart.W;
+          const t = (relX - chart.padL) / chart.innerW;
+          const idx = Math.max(0, Math.min(pts.length - 1, Math.round(t * (pts.length - 1))));
+          setHoverIdx(idx);
+        }}
       >
         {bands.p80 > bands.p20 && (
           <rect
@@ -247,37 +256,54 @@ function RevenueProfitBarChart({ stock }: { stock: StockItem }) {
   const periods = [...stock.financials].slice(0, 6).reverse();
   if (!periods.length) return <div className="muted-sm">暂无财报数据</div>;
 
+  const hasLoss = periods.some((p) => (p.profit_yi ?? 0) < 0);
   const W = 640;
-  const H = 192;
+  const H = hasLoss ? 222 : 192;
   const padL = 50;
   const padR = 14;
   const padT = 18;
-  const padB = 34;
+  const padB = hasLoss ? 44 : 34;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
-  const maxVal = Math.max(1, ...periods.map((p) => Math.max(p.revenue_yi || 0, Math.abs(p.profit_yi || 0)))) * 1.15;
+  const maxPos = Math.max(1, ...periods.map((p) => Math.max(p.revenue_yi || 0, Math.max(0, p.profit_yi || 0)))) * 1.15;
+  const maxNeg = hasLoss ? Math.max(...periods.map((p) => Math.max(0, -(p.profit_yi || 0)))) * 1.25 : 0;
+  const totalSpan = Math.max(1, maxPos + maxNeg);
+  const yOf = (v: number) => padT + ((maxPos - v) / totalSpan) * innerH;
+  const zeroY = yOf(0);
   const slotW = innerW / periods.length;
   const barW = Math.min(26, slotW * 0.34);
+
+  const ticks = hasLoss
+    ? [-maxNeg * 0.8, 0, maxPos * 0.5, maxPos]
+    : [0, maxPos * 0.5, maxPos];
 
   return (
     <div>
       <div className="chart-bar-meta">
-        <span className="muted-sm">单位：亿（报告期累计营业收入与归母净利润）</span>
+        <span className="muted-sm">单位：亿（报告期累计营业收入与归母净利润{hasLoss ? '，亏损向下青绿柱' : ''}）</span>
         <div className="chart-legend">
           <span><i className="leg-box" style={{ background: '#141413' }} />营业收入</span>
           <span><i className="leg-box" style={{ background: '#8C2D19' }} />归母净利润</span>
+          {hasLoss && <span><i className="leg-box" style={{ background: '#1B6B4F' }} />亏损</span>}
         </div>
       </div>
 
       <svg viewBox={`0 0 ${W} ${H}`} className="svg-chart" style={{ width: '100%', height: 'auto', display: 'block' }}>
-        {[0, 0.5, 1].map((t) => {
-          const y = padT + (1 - t) * innerH;
-          const val = maxVal * t;
+        {ticks.map((val, i) => {
+          const y = yOf(val);
+          const isZero = Math.abs(val) < 1e-6;
           return (
-            <g key={t}>
-              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#EAE5DC" strokeWidth="1" />
+            <g key={i}>
+              <line
+                x1={padL}
+                y1={y}
+                x2={W - padR}
+                y2={y}
+                stroke={isZero && hasLoss ? '#3A3835' : '#EAE5DC'}
+                strokeWidth={isZero && hasLoss ? '1.2' : '1'}
+              />
               <text x={padL - 7} y={y + 3.5} textAnchor="end" fontSize="10" fill="#767168" fontFamily="ui-monospace, monospace">
-                {val >= 10000 ? `${(val / 10000).toFixed(1)}万` : val.toFixed(0)}
+                {Math.abs(val) >= 10000 ? `${(val / 10000).toFixed(1)}万` : val.toFixed(0)}
               </text>
             </g>
           );
@@ -285,12 +311,32 @@ function RevenueProfitBarChart({ stock }: { stock: StockItem }) {
 
         {periods.map((p, i) => {
           const cx = padL + i * slotW + slotW / 2;
-          const revH = Math.max(2, ((p.revenue_yi || 0) / maxVal) * innerH);
-          const profH = Math.max(2, (Math.max(0, p.profit_yi || 0) / maxVal) * innerH);
+          const rev = p.revenue_yi || 0;
+          const prof = p.profit_yi || 0;
+          const revTop = yOf(Math.max(0, rev));
+          const revH = Math.max(rev > 0 ? 2 : 0, Math.abs(zeroY - revTop));
+          const isNegProf = prof < 0;
+          const profEnd = yOf(prof);
+          const profY = isNegProf ? zeroY : profEnd;
+          const profH = Math.max(Math.abs(prof) > 0 ? 2 : 0, Math.abs(profEnd - zeroY));
           return (
             <g key={p.report_date}>
-              <rect x={cx - barW - 2} y={padT + innerH - revH} width={barW} height={revH} fill="#141413" />
-              <rect x={cx + 2} y={padT + innerH - profH} width={barW} height={profH} fill="#8C2D19" />
+              <rect x={cx - barW - 2} y={revTop} width={barW} height={revH} fill="#141413" />
+              <rect x={cx + 2} y={profY} width={barW} height={profH} fill={isNegProf ? '#1B6B4F' : '#8C2D19'} />
+              {isNegProf && (
+                <text
+                  x={cx + 2 + barW / 2}
+                  y={Math.min(H - 28, zeroY + profH + 11)}
+                  textAnchor="middle"
+                  fontSize="9"
+                  fontWeight="600"
+                  className="loss-bar-label"
+                  fill="#1B6B4F"
+                  fontFamily="ui-monospace, monospace"
+                >
+                  亏{Math.abs(prof) >= 100 ? Math.abs(prof).toFixed(0) : Math.abs(prof).toFixed(1)}亿
+                </text>
+              )}
               <text x={cx} y={H - 15} textAnchor="middle" fontSize="10" fill="#3A3835" fontFamily="ui-monospace, monospace">
                 {p.period.replace('20', "'")}
               </text>
@@ -366,7 +412,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
 
   const selected = useMemo(
     () => filtered.find((s) => s.code === selectedCode) ?? filtered[0] ?? null,
-    [stocks, selectedCode, filtered],
+    [selectedCode, filtered],
   );
 
   const id=selected ? selected.code+'.'+selected.exch : '';
@@ -644,9 +690,20 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
               )}
 
               {(() => {
+                const latestFin = selected.financials[0];
+                const ncoToProfit = latestFin?.ocf_to_profit != null && Number.isFinite(latestFin.ocf_to_profit)
+                  ? latestFin.ocf_to_profit
+                  : latestFin?.ocf_yi != null && latestFin?.profit_yi != null && latestFin.profit_yi > 0
+                    ? latestFin.ocf_yi / latestFin.profit_yi
+                    : null;
+                const deductRatio = latestFin?.deduct_profit_yi != null && latestFin?.profit_yi != null && latestFin.profit_yi > 0
+                  ? latestFin.deduct_profit_yi / latestFin.profit_yi
+                  : null;
                 const fl = buildFinancialOneLiner({
                   financials: selected.financials,
                   annRoe: selected.ann_roe,
+                  ncoToProfit,
+                  deductRatio,
                   isFinancial: /银行|保险|证券|金融/.test(selected.sector || ''),
                 });
                 if (!fl) return null;
@@ -733,7 +790,7 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                     ))}
                   </div>
                   <p className="sheet-verdict">
-                    <strong>客观观察：</strong>{initial?.actionPlan}
+                    <strong>客观观察：</strong>{diag.action_hint || initial?.actionPlan}
                   </p>
                 </section>
               )}
@@ -766,8 +823,14 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                   </strong>
                 </div>
                 <div>
-                  <span>PB-MRQ</span>
-                  <strong className="mono">{fmtNum(selected.pb_mrq, 2)}</strong>
+                  <span>{selected.pb_5y_pct !== null ? '5年价位' : 'PB-MRQ'}</span>
+                  <strong className="mono">
+                    {selected.pb_5y_pct !== null ? (
+                      selected.price_5y_pct !== null && selected.price_5y_pct !== undefined ? (
+                        <span style={{ color: tempColor(selected.price_5y_pct * 100) }}>{(selected.price_5y_pct * 100).toFixed(0)}%</span>
+                      ) : fmtPct(selected.financials[0]?.debt_ratio, 1)
+                    ) : fmtNum(selected.pb_mrq, 2)}
+                  </strong>
                 </div>
                 <div>
                   <span>年化 ROE</span>

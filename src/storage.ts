@@ -1,7 +1,14 @@
-import type { MasterStylePref, NewsItem, SmcPrefs, UserState, WatchItem } from './types';
+import type { MasterStylePref, NewsItem, SavedDrawing, SmcPrefs, UserState, WatchItem } from './types';
 import { computeStreak, todayDateKey } from './format';
 
 const KEY = 'wealth_compass_state_v1';
+const CLIPS_KEY = 'wealth_compass_clips_v1';
+const DRAWINGS_KEY = 'wealth_compass_drawings_v1';
+const BOOKS_PERSONAL_KEY = 'mingjing.books.personal.v1';
+
+const MAX_CLIPS = 200;
+const MAX_DRAWING_SYMBOLS = 100;
+const MAX_DRAWINGS_PER_SYMBOL = 50;
 
 export const DEFAULT_SMC_PREFS: SmcPrefs = {
   enabled: true,
@@ -46,52 +53,205 @@ const DEFAULT_STATE: UserState = {
 };
 
 const VALID_MASTER_STYLES = new Set<MasterStylePref>(['balanced', 'value', 'growth', 'momentum']);
+const VALID_BOOK_STATUS = new Set(['want', 'reading', 'done']);
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function isStringArray(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+
+function sanitizeNotes(v: unknown): Record<string, string> {
+  if (!isPlainObject(v)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val === 'string') out[k] = val;
+  }
+  return out;
+}
+
+function sanitizeBookStatus(v: unknown): UserState['bookStatus'] {
+  if (!isPlainObject(v)) return {};
+  const out: UserState['bookStatus'] = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val === 'string' && VALID_BOOK_STATUS.has(val)) {
+      out[k] = val as UserState['bookStatus'][string];
+    }
+  }
+  return out;
+}
+
+function sanitizeClips(v: unknown): NewsItem[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter(
+      (it): it is NewsItem =>
+        isPlainObject(it) && typeof it.id === 'string' && (typeof it.title === 'string' || typeof it.url === 'string'),
+    )
+    .slice(0, MAX_CLIPS);
+}
+
+function sanitizeDrawingsMap(v: unknown): Record<string, SavedDrawing[]> {
+  if (!isPlainObject(v)) return {};
+  const entries = Object.entries(v);
+  const out: Record<string, SavedDrawing[]> = {};
+  const trimmedEntries = entries.length > MAX_DRAWING_SYMBOLS ? entries.slice(-MAX_DRAWING_SYMBOLS) : entries;
+  for (const [secid, list] of trimmedEntries) {
+    if (!Array.isArray(list)) continue;
+    const valid = list
+      .filter((d): d is SavedDrawing => isPlainObject(d) && typeof d.name === 'string' && Array.isArray(d.points))
+      .slice(-MAX_DRAWINGS_PER_SYMBOL);
+    if (valid.length > 0) out[secid] = valid;
+  }
+  return out;
+}
+
+function sanitizeCostLines(v: unknown): Record<string, number> {
+  if (!isPlainObject(v)) return {};
+  const out: Record<string, number> = {};
+  for (const [secid, val] of Object.entries(v)) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) out[secid] = val;
+  }
+  return out;
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
 
 export function loadUserState(): UserState {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return DEFAULT_STATE;
-    const p = JSON.parse(raw) as Partial<UserState>;
+    const parsed = raw ? JSON.parse(raw) : null;
+    const p: Record<string, unknown> = isPlainObject(parsed) ? parsed : {};
+
+    // Read split keys first; fall back to legacy single-key fields for seamless migration
+    let customClips: NewsItem[] = [];
+    try {
+      const clipsRaw = localStorage.getItem(CLIPS_KEY);
+      if (clipsRaw !== null) {
+        customClips = sanitizeClips(JSON.parse(clipsRaw));
+      } else if (Array.isArray(p.customClips)) {
+        customClips = sanitizeClips(p.customClips);
+      }
+    } catch {
+      customClips = sanitizeClips(p.customClips);
+    }
+
+    let proDrawings: Record<string, SavedDrawing[]> = {};
+    try {
+      const drawingsRaw = localStorage.getItem(DRAWINGS_KEY);
+      if (drawingsRaw !== null) {
+        proDrawings = sanitizeDrawingsMap(JSON.parse(drawingsRaw));
+      } else if (isPlainObject(p.proDrawings)) {
+        proDrawings = sanitizeDrawingsMap(p.proDrawings);
+      }
+    } catch {
+      proDrawings = sanitizeDrawingsMap(p.proDrawings);
+    }
+
     const wl = Array.isArray(p.chartWatchlist)
       ? p.chartWatchlist.filter(
           (w): w is WatchItem =>
-            Boolean(w && typeof w.code === 'string' && typeof w.secid === 'string' && (w.exch === 'SH' || w.exch === 'SZ')),
+            isPlainObject(w) &&
+            typeof w.code === 'string' &&
+            typeof w.secid === 'string' &&
+            (w.exch === 'SH' || w.exch === 'SZ'),
         )
       : DEFAULT_WATCHLIST;
+
+    const smcRaw = isPlainObject(p.proSmcConfig) ? (p.proSmcConfig as Partial<SmcPrefs>) : null;
+    const styleRaw = p.masterStylePref;
+
     return {
-      readNewsIds: Array.isArray(p.readNewsIds) ? p.readNewsIds : [],
-      favNewsIds: Array.isArray(p.favNewsIds) ? p.favNewsIds : [],
-      notesById: p.notesById && typeof p.notesById === 'object' ? p.notesById : {},
-      bookStatus: p.bookStatus && typeof p.bookStatus === 'object' ? p.bookStatus : {},
-      doneSteps: Array.isArray(p.doneSteps) ? p.doneSteps : [],
-      favStocks: Array.isArray(p.favStocks) ? p.favStocks : [],
-      streakDates: Array.isArray(p.streakDates) ? p.streakDates.filter((x) => typeof x === 'string') : [],
-      customClips: Array.isArray(p.customClips) ? p.customClips : [],
+      readNewsIds: isStringArray(p.readNewsIds),
+      favNewsIds: isStringArray(p.favNewsIds),
+      notesById: sanitizeNotes(p.notesById),
+      bookStatus: sanitizeBookStatus(p.bookStatus),
+      doneSteps: isStringArray(p.doneSteps),
+      favStocks: isStringArray(p.favStocks),
+      streakDates: isStringArray(p.streakDates),
+      customClips,
       chartWatchlist: wl.length > 0 ? wl : DEFAULT_WATCHLIST,
       chartDark: Boolean(p.chartDark),
       proDark: p.proDark !== undefined ? Boolean(p.proDark) : true,
-      proDrawings: p.proDrawings && typeof p.proDrawings === 'object' ? p.proDrawings : {},
-      proCostLines: p.proCostLines && typeof p.proCostLines === 'object' ? p.proCostLines : {},
-      proSmcConfig: p.proSmcConfig && typeof p.proSmcConfig === 'object' ? { ...DEFAULT_SMC_PREFS, ...p.proSmcConfig } : DEFAULT_SMC_PREFS,
-      masterStylePref: p.masterStylePref && VALID_MASTER_STYLES.has(p.masterStylePref) ? p.masterStylePref : 'balanced',
+      proDrawings,
+      proCostLines: sanitizeCostLines(p.proCostLines),
+      proSmcConfig: smcRaw ? { ...DEFAULT_SMC_PREFS, ...smcRaw } : DEFAULT_SMC_PREFS,
+      masterStylePref:
+        typeof styleRaw === 'string' && VALID_MASTER_STYLES.has(styleRaw as MasterStylePref)
+          ? (styleRaw as MasterStylePref)
+          : 'balanced',
     };
   } catch {
     return DEFAULT_STATE;
   }
 }
 
-export function saveUserState(s: UserState): void {
+export function saveUserState(s: UserState): { ok: boolean; quotaExceeded: boolean } {
+  let quotaExceeded = false;
+  let ok = true;
+  const trimmedClips = sanitizeClips(s.customClips);
+  const trimmedDrawings = sanitizeDrawingsMap(s.proDrawings);
+  const { customClips: _omitClips, proDrawings: _omitDrawings, ...coreState } = s;
+  void _omitClips;
+  void _omitDrawings;
+
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
-  } catch {
-    // ignore quota errors
+    localStorage.setItem(KEY, JSON.stringify(coreState));
+  } catch (err) {
+    ok = false;
+    if (isQuotaError(err)) quotaExceeded = true;
   }
+
+  try {
+    localStorage.setItem(CLIPS_KEY, JSON.stringify(trimmedClips));
+  } catch (err) {
+    ok = false;
+    if (isQuotaError(err)) quotaExceeded = true;
+  }
+
+  try {
+    localStorage.setItem(DRAWINGS_KEY, JSON.stringify(trimmedDrawings));
+  } catch (err) {
+    ok = false;
+    if (isQuotaError(err)) quotaExceeded = true;
+  }
+
+  return { ok, quotaExceeded };
 }
 
 export function markStreakToday(dates: string[]): string[] {
   const today = todayDateKey();
   if (dates.includes(today)) return dates;
   return [...dates, today].sort().slice(-180);
+}
+
+interface BookPersonalRecord {
+  status?: string;
+  stars?: number;
+  note?: string;
+  book?: { title?: string; author?: string; isbn?: string };
+}
+
+function readBookPersonalNotes(): Record<string, BookPersonalRecord> {
+  try {
+    const raw = localStorage.getItem(BOOKS_PERSONAL_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? (parsed as Record<string, BookPersonalRecord>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export function exportNotesMarkdown(items: NewsItem[], state: UserState): string {
@@ -124,5 +284,32 @@ export function exportNotesMarkdown(items: NewsItem[], state: UserState): string
       lines.push('');
     });
   }
+
+  // Append personal book notes / ratings from mingjing.books.personal.v1
+  const bookNotes = Object.entries(readBookPersonalNotes()).filter(
+    ([, rec]) =>
+      isPlainObject(rec) &&
+      ((typeof rec.note === 'string' && rec.note.trim().length > 0) ||
+        (typeof rec.stars === 'number' && rec.stars > 0) ||
+        (typeof rec.status === 'string' && rec.status.length > 0)),
+  );
+  if (bookNotes.length > 0) {
+    const statusLabel: Record<string, string> = { want: '想读', reading: '在读', done: '已读' };
+    lines.push('');
+    lines.push('# 读书笔记与书架记录');
+    lines.push('');
+    for (const [id, rec] of bookNotes) {
+      const title = rec.book?.title ? `《${rec.book.title}》` : id;
+      const meta: string[] = [];
+      if (rec.status && statusLabel[rec.status]) meta.push(`书架：${statusLabel[rec.status]}`);
+      if (rec.stars && rec.stars > 0) meta.push(`评分：${rec.stars} 星`);
+      if (rec.book?.author) meta.push(`作者：${rec.book.author}`);
+      lines.push(`## ${title}`);
+      if (meta.length) lines.push(`- ${meta.join(' · ')}`);
+      if (rec.note?.trim()) lines.push(`- 笔记：${rec.note.trim()}`);
+      lines.push('');
+    }
+  }
+
   return lines.join('\n');
 }

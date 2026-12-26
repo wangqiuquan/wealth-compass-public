@@ -122,3 +122,98 @@ def test_build_global_snapshot_exports_margin(monkeypatch: pytest.MonkeyPatch) -
     assert snap["margin"]["ratio_pct"] == 0.0577
     assert snap["margin"]["chg_5d_yi"] == 5.1
     assert len(snap["margin"]["series"]) == 30
+
+
+def test_latest_date_decoupled_from_btc_and_inherits_stale_sections(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import update_global
+
+    # 1. Weekend BTC date must not push equity latest_date forward
+    monkeypatch.setattr(
+        update_global,
+        "fetch_global_assets",
+        lambda _c: [
+            {"id": "sp500", "date": "2026-12-25"},
+            {"id": "btc", "date": "2026-12-27"},
+        ],
+    )
+    monkeypatch.setattr(
+        update_global,
+        "fetch_cnn_fear_greed",
+        lambda _c: {"score": 40.0, "rating_en": "fear", "regime": "恐慌", "date": "2026-12-25", "series": []},
+    )
+    monkeypatch.setattr(
+        update_global.core,
+        "build_snapshot",
+        lambda: {
+            "meta": {
+                "latest_trade_date": "2026-12-25",
+                "index_count": 24,
+                "stock_count": 150,
+                "stock_errors": [],
+                "sources": [],
+            },
+            "thermometer": {"temperature": 35.0},
+            "treasury": {},
+            "erp": {},
+            "breadth": {"total_stocks": 5400},
+            "margin": {},
+            "indices": [],
+            "stocks": [],
+        },
+    )
+    snap = build_global_snapshot()
+    assert snap["meta"]["latest_date"] == "2026-12-25"
+
+    # 2. Inherit prior breadth/us_sentiment on degradation & compare ashare_trade_date
+    target = tmp_path / "global-stale.json"
+    base_assets = [{"id": str(i)} for i in range(12)]
+    base_indices = [{"dj": str(i)} for i in range(20)]
+    base_stocks = [{"code": str(i), "exch": "HK" if i < 8 else "SH"} for i in range(150)]
+    old = {
+        "meta": {"latest_date": "2026-12-26", "ashare_trade_date": "2026-12-25"},
+        "global_assets": base_assets,
+        "indices": base_indices,
+        "stocks": base_stocks,
+        "breadth": {"total_stocks": 5400, "up_count": 3000},
+        "us_sentiment": {"score": 44.0, "rating_en": "fear", "regime": "恐慌"},
+    }
+    write_global_snapshot_atomic(old, target)
+
+    degraded_new = {
+        "meta": {"latest_date": "2026-12-25", "ashare_trade_date": "2026-12-25"},
+        "global_assets": base_assets,
+        "indices": base_indices,
+        "stocks": base_stocks,
+        "breadth": {"total_stocks": 0, "up_count": 0},
+        "us_sentiment": {"score": 50.0, "rating_en": "unavailable", "regime": "暂不可用"},
+    }
+    write_global_snapshot_atomic(degraded_new, target)
+    saved = json.loads(target.read_text(encoding="utf-8"))
+    assert saved["breadth"]["total_stocks"] == 5400
+    assert saved["breadth"]["stale"] is True
+    assert saved["us_sentiment"]["rating_en"] == "fear"
+    assert saved["us_sentiment"]["stale"] is True
+    assert set(saved["meta"]["stale_sections"]) == {"breadth", "us_sentiment"}
+
+    # ashare_trade_date regression must still fail closed
+    with pytest.raises(RuntimeError, match="ashare_trade_date"):
+        write_global_snapshot_atomic(
+            {**degraded_new, "meta": {"latest_date": "2026-12-24", "ashare_trade_date": "2026-12-24"}},
+            target,
+        )
+
+
+def test_hk_non_calendar_fiscal_year_roe_annualization() -> None:
+    import _ashare_core as core
+
+    # Alibaba 09988 fiscal year ends 03-31
+    assert core.hk_roe_annualization_mult("09988", "2026-06-30") == pytest.approx(4.0)
+    assert core.hk_roe_annualization_mult("09988", "2026-09-30") == pytest.approx(2.0)
+    assert core.hk_roe_annualization_mult("09988", "2025-12-31") == pytest.approx(4.0 / 3.0)
+    assert core.hk_roe_annualization_mult("09988", "2026-03-31") == pytest.approx(1.0)
+    # Calendar year HK stock 00700
+    assert core.hk_roe_annualization_mult("00700", "2026-09-30") == pytest.approx(4.0 / 3.0)
+    assert core.hk_roe_annualization_mult("00700", "2025-12-31") == pytest.approx(1.0)

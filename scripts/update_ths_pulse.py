@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,70 @@ from fuyao_client import (  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parent
 OUT_PATH = REPO_ROOT / "public" / "data" / "ths-pulse.json"
+BEIJING_TZ = timezone(timedelta(hours=8))
+_HTTP_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+_BOARD_LEVEL_DAYS: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five_plus": 5,
+}
+
+
+def _to_pct(value: Any, *, always_decimal: bool = False) -> float | None:
+    """Normalize a ratio/percentage value to percentage points (0-100 scale)."""
+    num = to_float_or_none(value)
+    if num is None:
+        return None
+    if always_decimal or abs(num) <= 1.0:
+        return round(num * 100.0, 4)
+    return round(num, 4)
+
+
+def _sanitize_http_url(raw: Any, *, upgrade_thsi_http: bool = False) -> str:
+    url = str(raw or "").strip()
+    if not url:
+        return ""
+    if upgrade_thsi_http and url.lower().startswith("http://u.thsi.cn/"):
+        url = "https://" + url[len("http://"):]
+    return url if _HTTP_URL_RE.match(url) else ""
+
+
+def _derive_max_continue_days_from_boards(page_boards: list[Any]) -> int | None:
+    levels: list[int] = []
+    for row in page_boards:
+        if not isinstance(row, dict):
+            continue
+        lvl = str(row.get("board_level") or "").strip().lower()
+        days = _BOARD_LEVEL_DAYS.get(lvl)
+        if days is None:
+            continue
+        cnt = to_int_or_none(row.get("stock_count"))
+        if cnt is None or cnt > 0:
+            levels.append(days)
+    return max(levels) if levels else None
+
+
+def _is_non_trading_session(now_utc: datetime | None = None) -> bool:
+    """Return True during Beijing weekends or before 09:30 / after midnight rollover."""
+    dt = (now_utc or datetime.now(timezone.utc)).astimezone(BEIJING_TZ)
+    if dt.weekday() >= 5:
+        return True
+    minutes = dt.hour * 60 + dt.minute
+    # Before A-share open (09:30 CST) is typically when Fuyao intraday pools return empty.
+    return minutes < (9 * 60 + 30)
+
+
+def _load_prior_snapshot(path: Path | None = None) -> dict[str, Any]:
+    target = path if path is not None else OUT_PATH
+    if not target.exists():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _norm_ticker(thscode: str | None, ticker: str | None) -> str:
@@ -51,7 +116,7 @@ def _compute_mood_verdict(
 
     up = limit_up or 0
     down = limit_down or 0
-    sr_pct = seal_rate * 100 if (seal_rate is not None and seal_rate <= 1.0) else seal_rate
+    sr_pct = _to_pct(seal_rate)
     mc = max_continue_days or 0
 
     if down >= 35 and down >= up:
@@ -84,7 +149,7 @@ def _build_limit_up_items(payload: Any) -> tuple[int | None, list[dict[str, Any]
                 "is_st": bool(row.get("is_st")),
                 "is_new": bool(row.get("is_new")),
                 "last_price": to_float_or_none(row.get("last_price")),
-                "change_pct": to_float_or_none(row.get("price_change_ratio_pct")),
+                "change_pct": _to_pct(row.get("price_change_ratio_pct")),
                 "limit_up_time": str(row.get("limit_up_time") or ""),
                 "reason": str(row.get("limit_up_reason") or "").strip(),
                 "continue_day_text": str(row.get("continue_day_text") or "").strip(),
@@ -113,9 +178,9 @@ def _build_dragon_tiger(payload: Any) -> tuple[str | None, str, list[dict[str, A
                 "thscode": thscode,
                 "ticker": ticker,
                 "name": str(row.get("name") or ticker),
-                "change_pct": to_float_or_none(row.get("change")),
+                "change_pct": _to_pct(row.get("change"), always_decimal=True),
                 "net_value": to_float_or_none(row.get("net_value")),
-                "net_rate": to_float_or_none(row.get("net_rate")),
+                "net_rate": _to_pct(row.get("net_rate"), always_decimal=True),
                 "buy_value": to_float_or_none(row.get("buy_value")),
                 "sell_value": to_float_or_none(row.get("sell_value")),
                 "hot_rank": to_int_or_none(row.get("hot_rank")),
@@ -196,9 +261,9 @@ def _build_topics(payload: Any) -> list[dict[str, Any]]:
             {
                 "id": str(row.get("id") or title[:24]),
                 "title": title,
-                "url": str(row.get("url") or "").strip(),
+                "url": _sanitize_http_url(row.get("url")),
                 "type": str(row.get("type") or "").strip(),
-                "cover": str(row.get("cover") or "").strip(),
+                "cover": _sanitize_http_url(row.get("cover"), upgrade_thsi_http=True),
                 "updated_at": str(row.get("source_updated_at") or "").strip(),
                 "propagation_chain": chain_items,
             }
@@ -280,6 +345,13 @@ def main() -> int:
         print("::warning::All THS pulse requests failed; retaining prior snapshot.")
         return 0 if OUT_PATH.exists() else 0
 
+    prior = _load_prior_snapshot()
+    prior_meta = prior.get("meta") if isinstance(prior.get("meta"), dict) else {}
+    prior_stats = prior.get("stats") if isinstance(prior.get("stats"), dict) else {}
+    prior_trade_date = str(prior_meta.get("trade_date") or prior_stats.get("trade_date") or "").strip()
+    prior_pct_unit = str(prior_meta.get("pct_unit") or "")
+    stale_sections: list[str] = []
+
     up_total, up_items = _build_limit_up_items(up_raw)
     down_total, _ = _build_limit_up_items(down_raw)
     dt_date, dt_board_type, dt_items = _build_dragon_tiger(dt_raw)
@@ -290,18 +362,146 @@ def main() -> int:
     trade_date = (
         str(stats_dict.get("trade_date") or "").strip()
         or dt_date
+        or prior_trade_date
         or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     )
-    seal_rate = to_float_or_none(stats_dict.get("seal_rate"))
+    seal_rate = _to_pct(stats_dict.get("seal_rate"))
+    if seal_rate is None and prior_stats.get("seal_rate") is not None and trade_date == prior_trade_date:
+        seal_rate = (
+            _to_pct(prior_stats.get("seal_rate"))
+            if prior_pct_unit != "pct"
+            else to_float_or_none(prior_stats.get("seal_rate"))
+        )
     open_stock_count = to_int_or_none(stats_dict.get("open_stock_count"))
+    if open_stock_count is None and trade_date == prior_trade_date:
+        open_stock_count = to_int_or_none(prior_stats.get("open_stock_count"))
     limit_up_count = to_int_or_none(stats_dict.get("limit_up_stock_count"))
     if limit_up_count is None:
         limit_up_count = up_total
+    if limit_up_count is None and trade_date == prior_trade_date:
+        limit_up_count = to_int_or_none(prior_stats.get("limit_up_stock_count"))
     touched_count = to_int_or_none(stats_dict.get("touched_limit_up_stock_count"))
+    if touched_count is None and trade_date == prior_trade_date:
+        touched_count = to_int_or_none(prior_stats.get("touched_limit_up_stock_count"))
     limit_down_count = down_total
 
+    page_boards = stats_dict.get("page_boards")
+    if isinstance(page_boards, list):
+        boards_clean = page_boards[:10]
+    elif trade_date == prior_trade_date and isinstance(prior_stats.get("page_boards"), list):
+        boards_clean = prior_stats["page_boards"][:10]
+    else:
+        boards_clean = []
+
+    same_or_offhours = (
+        (bool(prior_trade_date) and trade_date == prior_trade_date)
+        or _is_non_trading_session()
+    )
+    has_limit_up_activity = (limit_up_count or 0) > 0
+
+    # Preserve prior sections on midnight/weekend empty intraday responses.
+    prior_up_items = prior.get("limit_up_pool") if isinstance(prior.get("limit_up_pool"), list) else []
+    if not up_items and prior_up_items and same_or_offhours and has_limit_up_activity:
+        up_items = [
+            {
+                **row,
+                "change_pct": _to_pct(row.get("change_pct")) if prior_pct_unit != "pct" else to_float_or_none(row.get("change_pct")),
+            }
+            for row in prior_up_items
+            if isinstance(row, dict)
+        ]
+        stale_sections.append("limit_up_pool")
+
+    prior_down_cnt = to_int_or_none(prior_stats.get("limit_down_stock_count"))
+    if (
+        (limit_down_count is None or limit_down_count == 0)
+        and prior_down_cnt is not None
+        and prior_down_cnt > 0
+        and same_or_offhours
+        and has_limit_up_activity
+    ):
+        limit_down_count = prior_down_cnt
+        stale_sections.append("limit_down_stock_count")
+
+    prior_dt = prior.get("dragon_tiger") if isinstance(prior.get("dragon_tiger"), dict) else {}
+    prior_dt_items = prior_dt.get("items") if isinstance(prior_dt.get("items"), list) else []
+    if not dt_items and prior_dt_items and same_or_offhours:
+        dt_items = [
+            {
+                **row,
+                "change_pct": (
+                    _to_pct(row.get("change_pct"), always_decimal=True)
+                    if prior_pct_unit != "pct"
+                    else to_float_or_none(row.get("change_pct"))
+                ),
+                "net_rate": (
+                    _to_pct(row.get("net_rate"), always_decimal=True)
+                    if prior_pct_unit != "pct"
+                    else to_float_or_none(row.get("net_rate"))
+                ),
+            }
+            for row in prior_dt_items
+            if isinstance(row, dict)
+        ]
+        dt_date = str(prior_dt.get("trade_date") or dt_date or trade_date)
+        dt_board_type = str(prior_dt.get("board_type") or dt_board_type)
+        stale_sections.append("dragon_tiger")
+
+    prior_hot_items = prior.get("hot_stocks") if isinstance(prior.get("hot_stocks"), list) else []
+    new_has_anomalies = any(bool(i.get("anomaly_text") or i.get("anomaly_tag")) for i in hot_items)
+    prior_has_anomalies = any(
+        isinstance(i, dict) and bool(i.get("anomaly_text") or i.get("anomaly_tag"))
+        for i in prior_hot_items
+    )
+    if not hot_items and prior_hot_items and same_or_offhours and has_limit_up_activity:
+        hot_items = [i for i in prior_hot_items if isinstance(i, dict)]
+        stale_sections.append("hot_stocks")
+    elif hot_items and not new_has_anomalies and prior_has_anomalies and same_or_offhours and has_limit_up_activity:
+        prior_anom_map: dict[str, dict[str, Any]] = {}
+        for row in prior_hot_items:
+            if not isinstance(row, dict):
+                continue
+            if row.get("anomaly_text") or row.get("anomaly_tag"):
+                if row.get("thscode"):
+                    prior_anom_map[str(row["thscode"])] = row
+                if row.get("ticker"):
+                    prior_anom_map[str(row["ticker"])] = row
+        merged_any = False
+        for item in hot_items:
+            prev_h = prior_anom_map.get(str(item.get("thscode") or "")) or prior_anom_map.get(str(item.get("ticker") or ""))
+            if prev_h:
+                item["anomaly_tag"] = prev_h.get("anomaly_tag") or ""
+                item["anomaly_text"] = prev_h.get("anomaly_text") or ""
+                item["keywords"] = prev_h.get("keywords") or []
+                merged_any = True
+        if merged_any:
+            stale_sections.append("hot_stocks_anomaly")
+        else:
+            hot_items = [i for i in prior_hot_items if isinstance(i, dict)]
+            stale_sections.append("hot_stocks")
+
+    prior_topics = prior.get("topics") if isinstance(prior.get("topics"), list) else []
+    if not topic_items and prior_topics and same_or_offhours:
+        topic_items = [
+            {
+                **t,
+                "url": _sanitize_http_url(t.get("url")),
+                "cover": _sanitize_http_url(t.get("cover"), upgrade_thsi_http=True),
+            }
+            for t in prior_topics
+            if isinstance(t, dict)
+        ]
+        stale_sections.append("topics")
+
     continue_days = [i["continue_day_cnt"] for i in up_items if i.get("continue_day_cnt") is not None]
-    max_continue_days = max(continue_days) if continue_days else None
+    if continue_days:
+        max_continue_days = max(continue_days)
+    elif boards_clean:
+        max_continue_days = _derive_max_continue_days_from_boards(boards_clean)
+    elif same_or_offhours:
+        max_continue_days = to_int_or_none(prior_stats.get("max_continue_days"))
+    else:
+        max_continue_days = None
 
     mood_label, mood_note = _compute_mood_verdict(
         seal_rate=seal_rate,
@@ -310,19 +510,15 @@ def main() -> int:
         max_continue_days=max_continue_days,
     )
 
-    page_boards = stats_dict.get("page_boards")
-    if isinstance(page_boards, list):
-        boards_clean = page_boards[:10]
-    else:
-        boards_clean = []
-
     snapshot: dict[str, Any] = {
         "meta": {
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "trade_date": trade_date,
             "source": "Hithink Fuyao Financial-API",
+            "pct_unit": "pct",
             "request_count": request_count,
             "degraded": degraded,
+            "stale_sections": stale_sections,
             "errors": errors[:5],
         },
         "stats": {
@@ -348,8 +544,9 @@ def main() -> int:
     }
 
     _atomic_write_json(OUT_PATH, snapshot)
+    display_path = OUT_PATH.relative_to(REPO_ROOT) if OUT_PATH.is_relative_to(REPO_ROOT) else OUT_PATH
     print(
-        f"Saved {OUT_PATH.relative_to(REPO_ROOT)} "
+        f"Saved {display_path} "
         f"(trade_date={trade_date}, limit_up={len(up_items)}, dt={len(dt_items)}, "
         f"hot={len(hot_items)}, topics={len(topic_items)}, reqs={request_count}, degraded={degraded})"
     )

@@ -1,6 +1,6 @@
 import type { MasterStylePref } from '../types';
 
-export const RULE = 'evidence-1.1';
+export const RULE = 'evidence-1.2';
 export const styles = ['balanced','value','growth','momentum'] as const;
 const weights = {
   balanced:[24,17,23,15,11,10], value:[25,8,32,22,4,9],
@@ -32,7 +32,7 @@ export function evaluateFacts(f:Facts, style:MasterStylePref='balanced'){
   const growth=f.etf?null:mean(...[f.sales,f.profit].map(x=>valid(x)?cap(50+x*140):null));
   const valuation=rank===null?null:cap(100*(1-rank));
   const safety=f.etf?(valid(f.premium)?cap(100-Math.abs(f.premium)*3000):null):financial?null:
-    mean(valid(f.debt)?115-100*f.debt:null,valid(f.cash)?60*f.cash:null);
+    mean(valid(f.debt)?cap(115-100*f.debt):null,valid(f.cash)?cap(60*f.cash):null);
   const trend=valid(f.ma20)&&f.ma20>0&&f.price>0?cap(50+400*(f.price/f.ma20-1)):null;
   const cycle=valid(f.cycle)?cap(100-f.cycle):null;
   const scores=[quality,growth,valuation,safety,trend,cycle];
@@ -41,16 +41,19 @@ export function evaluateFacts(f:Facts, style:MasterStylePref='balanced'){
   const axes=scores.map((score,i)=>({name:labels[i],score,weight:weights[style][i]})).filter((_,i)=>active[i]);
   const available=axes.filter(a=>a.score!==null);
   const coverage=Math.round(100*available.length/axes.length);
-  const enough=f.price>0 && valuation!==null && (f.etf?safety!==null&&available.length>=3:quality!==null&&available.length>=3);
+  const requiresTrend=style==='momentum';
+  const enough=f.price>0 && valuation!==null && (!requiresTrend || trend!==null) && (f.etf?safety!==null&&available.length>=3:quality!==null&&available.length>=3);
   const total=available.reduce((s,x)=>s+x.weight,0);
-  const score=enough?cap(available.reduce((s,x)=>s+x.weight*x.score!,0)/total):null;
+  const score=enough&&total>0?cap(available.reduce((s,x)=>s+x.weight*x.score!,0)/total):null;
   const risks=[
     valid(f.profit)&&f.profit>2?'利润增速异常，核实低基数及非经常收益':null,
     valid(f.sales)&&f.sales<0?'收入同比下降':null,
     valid(f.roe)&&f.roe>0.6?'年化回报异常，核对杠杆和净资产基数':null,
     valid(f.profit)&&f.profit<0?'利润同比收缩':null,
     !financial&&valid(f.cash)&&f.cash<0.7?'经营现金流对利润的支持偏弱':null,
-    !financial&&valid(f.debt)&&f.debt>0.7?'负债占比高，需核对偿付能力':null,
+    !financial&&valid(f.debt)&&f.debt>=1?'资产负债率≥100%，存在资不抵债风险':null,
+    !financial&&valid(f.debt)&&f.debt>0.7&&f.debt<1?'负债占比高，需核对偿付能力':null,
+    valid(f.pb)&&f.pb<=0?'净资产为负或为零，市净率失效':null,
     valid(f.premium)&&Math.abs(f.premium)>0.015?'场内价格偏离估值':null,
     valid(f.vol)&&f.vol>0.4?'近期波动较大':null,
     valid(f.pe)&&f.pe<=0?'盈利为负或接近零，市盈率失效':null,
@@ -100,11 +103,18 @@ export function interpret(f:Facts, d:ReturnType<typeof evaluateFacts>){
     lens('约翰·邓普顿','逆向比较','邓普顿基金会人物传记',templetonScore,[...val,'市场温度 '+(f.cycle?.toFixed(1)??'待核')],'综合个股估值低位与市场偏冷度赔率较好；跨市场可比估值与悲观预期仍需核实。','估值或市场情绪偏高，逆向安全垫不足；需等待更具性价比的定价。','综合个股估值低位与市场偏冷度；跨市场可比估值与悲观预期仍需核实。');
   }
 
-  const marksScore = wmean([[d.cycle,60],[d.valuation,25],[d.safety,15]]);
+  const etfNoVal = Boolean(f.etf && d.valuation === null);
+  const cycleLabel = f.etf && !valid(f.cycle) ? '非 A 股不套用 A 股温度计' : '市场温度 '+(f.cycle?.toFixed(1)??'待核');
+  const marksRaw = wmean([[d.cycle,60],[d.valuation,25],[d.safety,15]]);
+  const marksScore = marksRaw === null ? null : etfNoVal ? Math.min(58, marksRaw) : marksRaw;
   const oneilScore = d.trend !== null
     ? (f.etf ? d.trend : wmean([[d.trend,60],[d.growth,40]]))
-    : wmean([[d.growth,65],[d.quality,35]]);
-  const oneilSig = d.trend !== null ? trend : ['均线待看盘核实', '利润同比 '+pct(f.profit)];
+    : (f.etf ? null : wmean([[d.growth,65],[d.quality,35]]));
+  const oneilSig = d.trend !== null
+    ? trend
+    : f.etf
+      ? ['均线待看盘核实', '折溢价 '+pct(f.premium)]
+      : ['均线待看盘核实', '利润同比 '+pct(f.profit)];
 
   const livermoreScore = d.trend !== null
     ? wmean([[d.trend,75],[volScore,25]])
@@ -119,26 +129,26 @@ export function interpret(f:Facts, d:ReturnType<typeof evaluateFacts>){
     const adj = (d.trend >= 55 && d.growth >= 55) ? 6 : (Math.abs(d.trend - d.growth) >= 25 ? -6 : 0);
     sorosScore = cap(base + adj);
   } else {
-    sorosScore = wmean([[d.trend,50],[d.growth,50],[d.cycle,30]]);
+    sorosScore = wmean([[d.trend,40],[d.growth,40],[d.cycle,20]]);
   }
   const sorosSig = [
     ...(d.trend !== null ? ['趋势分 '+d.trend] : ['均线待核']),
-    ...(d.growth !== null ? ['成长分 '+d.growth] : []),
-    '市场温度 '+(f.cycle?.toFixed(1)??'待核'),
+    ...(!f.etf && d.growth !== null ? ['成长分 '+d.growth] : []),
+    cycleLabel,
   ];
 
   const bogleRaw = f.etf
     ? wmean([[d.safety,45],[d.valuation,35],[d.cycle,20]])
-    : wmean([[d.valuation,45],[d.safety,35],[volScore,20],[d.quality,20]]);
-  const bogleScore = bogleRaw === null ? null : (f.etf ? bogleRaw : Math.min(68, bogleRaw));
+    : wmean([[d.valuation,35],[d.safety,30],[volScore,15],[d.quality,20]]);
+  const bogleScore = bogleRaw === null ? null : (f.etf ? (etfNoVal ? Math.min(58, bogleRaw) : bogleRaw) : Math.min(68, bogleRaw));
   const bogleSig = f.etf
-    ? ['折溢价 '+pct(f.premium), ...val]
+    ? ['折溢价 '+pct(f.premium), ...val, ...(etfNoVal ? ['缺指数估值（已降权封顶）'] : [])]
     : ['单一标的集中度折价', ...val];
 
-  lens('霍华德·马克斯','风险周期','《周期》',marksScore,['市场温度 '+(f.cycle?.toFixed(1)??'待核'),...val],'市场热度低且赔率相对有利，仍需检查信用条件和流动性。','情绪或估值偏高，需考虑预期落空的回撤损失。','市场温度只是代理指标，还需观察融资与信用条件。');
-  lens('威廉·欧奈尔','量价与趋势','《笑傲股市》',oneilScore,oneilSig,d.trend!==null?'趋势与基本面配合偏强，尚需放量突破及行业领先地位确认。':'快照暂缺 20 日均线，仅基于盈利与质量代理；请进看盘核实量价形态。',d.trend!==null?'趋势偏弱，留意突破失败风险。':'盈利动能偏弱，暂缺均线确认量价。',d.trend!==null?'均线只表示趋势，需核实量价和相对强度。':'快照暂缺 20 日均线，请进看盘核实趋势和放量情况。');
+  lens('霍华德·马克斯','风险周期','《周期》',marksScore,[cycleLabel,...val,...(etfNoVal?['缺指数估值（已降权封顶）']:[])],etfNoVal?'缺少指数估值分位，暂不给高分确认。':'市场热度低且赔率相对有利，仍需检查信用条件和流动性。','情绪或估值偏高，需考虑预期落空的回撤损失。',etfNoVal?'缺少对应指数估值分位，已降权提示；请核对标的自身定价与流动性。':'市场温度只是代理指标，还需观察融资与信用条件。');
+  lens('威廉·欧奈尔','量价与趋势','《笑傲股市》',oneilScore,oneilSig,f.etf?'指数基金趋势偏强，仍需关注折溢价与跟踪误差。':d.trend!==null?'趋势与基本面配合偏强，尚需放量突破及行业领先地位确认。':'快照暂缺 20 日均线，仅基于盈利与质量代理；请进看盘核实量价形态。',f.etf?'场内价格趋势偏弱，注意回撤控制。':d.trend!==null?'趋势偏弱，留意突破失败风险。':'盈利动能偏弱，暂缺均线确认量价。',f.etf?'请进看盘核实基金 20 日均线与成交量形态。':d.trend!==null?'均线只表示趋势，需核实量价和相对强度。':'快照暂缺 20 日均线，请进看盘核实趋势和放量情况。');
   lens('杰西·利弗莫尔','关键价格','How to Trade in Stocks',livermoreScore,livermoreSig,d.trend!==null?'短期价格动量占优，需对照突破前区间和后续成交确认。':'快照暂缺 20 日均线，仅作短线涨跌代理，请进看盘核实关键突破位与成交量。',d.trend!==null?'价格位于均线下方或波动过大，警惕破位风险。':'快照暂缺 20 日均线，仅作短线涨跌代理，请进看盘核实关键突破位与成交量。',d.trend!==null?'需对照突破前区间和后续成交，均线变化不足以确认突破。':'快照暂缺 20 日均线，仅作短线涨跌代理，请进看盘核实关键突破位与成交量。');
-  lens('乔治·索罗斯','预期反馈','哥伦比亚大学演讲（2010）',sorosScore,sorosSig,'定量代理价格趋势与盈利景气度共振向上，融资与预期反馈链仍需跟踪。','价格趋势与盈利景气度偏弱或背离，警惕负向反馈。','定量代理价格趋势与盈利景气度共振，融资与预期反馈链仍需跟踪。');
-  lens('约翰·博格','分散与成本','《共同基金常识》',bogleScore,bogleSig,f.etf?'场内折溢价可控且估值/周期尚可，仍需核对跟踪误差与长期费率。':'单一公司存在集中风险（评分封顶 68），建议与低费率宽基 ETF 成本和波动对照。',f.etf?'折溢价偏大或指数估值偏高，留意长期持有成本。':'单一公司存在集中风险（评分封顶 68），波动与估值安全垫需与宽基 ETF 对照。',f.etf?'核对跟踪误差、长期费率和指数集中度，折溢价只是短期成本。':'单一公司存在集中风险（评分封顶 68），建议与低费率宽基 ETF 成本和波动对照。');
+  lens('乔治·索罗斯','预期反馈','哥伦比亚大学演讲（2010）',sorosScore,sorosSig,f.etf?'价格趋势与市场周期共振，仍需留意资金流向与溢价回落风险。':'定量代理价格趋势与盈利景气度共振向上，融资与预期反馈链仍需跟踪。',f.etf?'价格趋势或市场周期偏弱，留意资金流出引发的负向反馈。':'价格趋势与盈利景气度偏弱或背离，警惕负向反馈。',f.etf?'定量代理价格趋势与市场周期，资金流与溢价预期仍需跟踪。':'定量代理价格趋势与盈利景气度共振，融资与预期反馈链仍需跟踪。');
+  lens('约翰·博格','分散与成本','《共同基金常识》',bogleScore,bogleSig,f.etf?'场内折溢价可控且估值/周期尚可，仍需核对跟踪误差与长期费率。':'单一公司存在集中风险（评分封顶 68），建议与低费率宽基 ETF 成本和波动对照。',f.etf?'折溢价偏大或指数估值偏高，留意长期持有成本。':'单一公司存在集中风险（评分封顶 68），波动与估值安全垫需与宽基 ETF 对照。',f.etf?(etfNoVal?'缺少对应指数估值分位，已降权封顶；请重点核对跟踪误差、长期费率与折溢价。':'核对跟踪误差、长期费率和指数集中度，折溢价只是短期成本。'):'单一公司存在集中风险（评分封顶 68），建议与低费率宽基 ETF 成本和波动对照。');
   return verdicts;
 }

@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {neo,library,douban,editions,type Edition,type Personal} from '../services/catalog';
 import {guide} from '../data/readingGuide';
 import type { BookItem } from '../data/books';
+import { isSafeHttpUrl } from '../format';
 
 const key='mingjing.books.personal.v1';
 function load():Record<string,Personal>{
@@ -51,10 +52,10 @@ function Result({b,shelf}:{b:Edition;shelf:Shelf}){
       <h3 className="book-ed-title">《{b.title}》</h3>
       <p>{[b.author,b.translator&&b.translator+' 译',b.publisher,b.year].filter(Boolean).join(' · ')||'版本待核'}</p>
       {b.isbn&&<small>ISBN {b.isbn}</small>}
-      {b.ratings.map(r=><p key={r.source}><a className="link-arrow" target="_blank" rel="noreferrer" href={r.url}>{r.source} · {r.scope}</a>
+      {b.ratings.map(r=><p key={r.source}>{isSafeHttpUrl(r.url)?<a className="link-arrow" target="_blank" rel="noopener noreferrer" href={r.url}>{r.source} · {r.scope}</a>:<span>{r.source} · {r.scope}</span>}
         {r.score==null?'暂无均分':r.score.toFixed(1)+' / '+r.scale} · {r.count} 人 <small>读取于 {r.asof}</small></p>)}
       <p className="muted-sm">明镜暂未评阅此版本</p>
-      <a target="_blank" rel="noreferrer" className="link-arrow" href={b.douban||douban(b.isbn||b.title)}>{b.douban?'豆瓣版本与书评':'去豆瓣核对版本'} ↗</a>
+      {(()=>{const dUrl=b.douban||douban(b.isbn||b.title);return isSafeHttpUrl(dUrl)?<a target="_blank" rel="noopener noreferrer" className="link-arrow" href={dUrl}>{b.douban?'豆瓣版本与书评':'去豆瓣核对版本'} ↗</a>:null;})()}
     </div>
     <Notes id={b.key} shelf={shelf} book={b}/>
   </article>;
@@ -100,8 +101,8 @@ export function Library({query,shelf,request}:{query:string;shelf:Shelf;request:
       {mode!=='off'&&<button type="button" className="text-tab" onClick={()=>setMode('off')}>收起</button>}
     </div>
     {mode==='off'?<p className="muted-sm">输入时筛选四阶书单，按回车查询外部书目。阅读记录保存在本机。</p>:<>
-      {mode==='search'?<p role="status">「{title}」 · {rows.length} 个版本　{message}　<a className="link-arrow" href={douban(title)} target="_blank" rel="noreferrer">豆瓣搜索 ↗</a></p>:
-        <p>外部版本 · {(['want','reading','done'] as const).map((s,i)=>['想读','在读','已读'][i]+' '+stored.filter(b=>shelf.items[b.key].status===s).length).join(' / ')} · 不影响四阶进度</p>}
+      {mode==='search'?<p role="status">「{title}」 · {rows.length} 个版本　{message}　{isSafeHttpUrl(douban(title))&&<a className="link-arrow" href={douban(title)} target="_blank" rel="noopener noreferrer">豆瓣搜索 ↗</a>}</p>:
+        <p>外部版本 · {(['want','reading','done'] as const).map((s,i)=>['想读','在读','已读'][i]+' '+stored.filter(b=>shelf.items[b.key]?.status===s).length).join(' / ')} · 不影响四阶进度</p>}
       <div className="books-editorial-grid">{[...groups.values()].map(list=><div className="edition-group" key={list[0].work}>
         <Result b={list[0]} shelf={shelf}/>
         {list.length>1&&<details><summary>另有 {list.length-1} 个版本</summary>{list.slice(1).map(b=><Result b={b} key={b.key} shelf={shelf}/>)}</details>}

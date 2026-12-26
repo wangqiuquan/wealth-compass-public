@@ -17,11 +17,17 @@ export function fmtYi(v: number | null | undefined, digits = 0): string {
   return `${v.toFixed(digits)}亿`;
 }
 
+export function isSafeHttpUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return /^https?:\/\//i.test(url.trim());
+}
+
 export function fmtPrice(v: number): string {
   if (!Number.isFinite(v)) return '—';
-  if (v >= 10000) return v.toLocaleString('en-US', { maximumFractionDigits: 0 });
-  if (v >= 100) return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return v.toFixed(v < 10 ? 3 : 2);
+  const abs = Math.abs(v);
+  if (abs >= 10000) return v.toLocaleString('en-US', { maximumFractionDigits: 0 });
+  if (abs >= 100) return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return v.toFixed(abs < 10 ? 3 : 2);
 }
 
 export function fmtCompact(v: number | null | undefined): string {
@@ -49,6 +55,8 @@ export function toneColor(tone: Tone): string {
       return '#9A5B13';
     case 'hot':
       return '#8C2D19';
+    default:
+      return '#5A554E';
   }
 }
 
@@ -71,19 +79,6 @@ export function kindLabel(kind: NewsKind): string {
       return '专栏';
     case 'flash':
       return '快讯';
-  }
-}
-
-export function kindIcon(kind: NewsKind): string {
-  switch (kind) {
-    case 'video':
-      return '视频';
-    case 'community':
-      return '讨论';
-    case 'essay':
-      return '长文';
-    case 'flash':
-      return '电讯';
   }
 }
 
@@ -119,27 +114,33 @@ export function formatTimeShort(iso: string | undefined): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function todayDateKey(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const SHANGHAI_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function todayDateKey(now: Date = new Date()): string {
+  return SHANGHAI_DATE_FMT.format(now);
 }
 
 export function computeStreak(dates: string[]): number {
   if (!dates.length) return 0;
   const set = new Set(dates);
-  const now = new Date();
-  const cur = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const fmt = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const [y, m, d] = todayDateKey().split('-').map(Number);
+  const cur = new Date(Date.UTC(y, m - 1, d));
+  const fmt = (dt: Date) =>
+    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 
   if (!set.has(fmt(cur))) {
-    cur.setDate(cur.getDate() - 1);
+    cur.setUTCDate(cur.getUTCDate() - 1);
     if (!set.has(fmt(cur))) return 0;
   }
   let streak = 0;
   while (set.has(fmt(cur))) {
     streak += 1;
-    cur.setDate(cur.getDate() - 1);
+    cur.setUTCDate(cur.getUTCDate() - 1);
   }
   return streak;
 }

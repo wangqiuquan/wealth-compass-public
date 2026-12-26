@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ThsPulseSnapshot, WatchItem } from '../types';
 import { inferIsEtf, inferSecid } from '../services/eastmoney';
+import { isSafeHttpUrl } from '../format';
 
 interface Props {
   pulse: ThsPulseSnapshot | null;
@@ -10,6 +11,15 @@ interface Props {
 
 type PulseTab = 'limit_up' | 'dragon_tiger' | 'hot' | 'topics';
 
+function pickDefaultTab(pulse: ThsPulseSnapshot | null): PulseTab {
+  if (!pulse) return 'limit_up';
+  if (pulse.limit_up_pool.length > 0) return 'limit_up';
+  if (pulse.dragon_tiger.items.length > 0) return 'dragon_tiger';
+  if (pulse.hot_stocks.length > 0) return 'hot';
+  if (pulse.topics.length > 0) return 'topics';
+  return 'limit_up';
+}
+
 function fmtMoneyYi(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   const abs = Math.abs(v);
@@ -18,15 +28,15 @@ function fmtMoneyYi(v: number | null | undefined): string {
   return v.toFixed(0);
 }
 
-function fmtPctValue(v: number | null | undefined): string {
+function fmtPctValue(v: number | null | undefined, pctUnit?: 'pct' | 'ratio'): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  const pct = Math.abs(v) <= 1.2 ? v * 100 : v;
+  const pct = pctUnit === 'pct' ? v : pctUnit === 'ratio' ? v * 100 : (Math.abs(v) <= 1.2 ? v * 100 : v);
   return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
 }
 
-function fmtSealRate(v: number | null | undefined): string {
+function fmtSealRate(v: number | null | undefined, pctUnit?: 'pct' | 'ratio'): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  const pct = v <= 1.0 ? v * 100 : v;
+  const pct = pctUnit === 'pct' ? v : pctUnit === 'ratio' ? v * 100 : (v <= 1.0 ? v * 100 : v);
   return `${pct.toFixed(1)}%`;
 }
 
@@ -47,7 +57,18 @@ function toWatchItem(thscode: string, ticker: string, name: string): WatchItem |
 }
 
 export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
-  const [activeTab, setActiveTab] = useState<PulseTab>('limit_up');
+  const [activeTab, setActiveTab] = useState<PulseTab>(() => pickDefaultTab(pulse));
+
+  useEffect(() => {
+    if (!pulse) return;
+    const countMap: Record<PulseTab, number> = {
+      limit_up: pulse.limit_up_pool.length,
+      dragon_tiger: pulse.dragon_tiger.items.length,
+      hot: pulse.hot_stocks.length,
+      topics: pulse.topics.length,
+    };
+    setActiveTab((prev) => (countMap[prev] > 0 ? prev : pickDefaultTab(pulse)));
+  }, [pulse]);
 
   if (!pulse) {
     return (
@@ -71,6 +92,8 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
   }
 
   const st = pulse.stats;
+  const pctUnit = pulse.meta.pct_unit;
+  const staleSections = pulse.meta.stale_sections?.filter(Boolean) ?? [];
   const limitUpCount = st.limit_up_stock_count;
   const limitDownCount = st.limit_down_stock_count;
   const maxDays = st.max_continue_days;
@@ -108,6 +131,12 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
         </div>
       </div>
 
+      {staleSections.length > 0 && (
+        <div className="ths-stale-note mono" role="status">
+          以下栏目暂沿用缓存或数据暂缺：{staleSections.join('、')}
+        </div>
+      )}
+
       {/* 5-Cell Mood Ledger */}
       <div className="ths-mood-grid">
         <div className="ths-mood-cell">
@@ -122,7 +151,7 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
         </div>
         <div className="ths-mood-cell">
           <span>封板率</span>
-          <strong className="mono">{fmtSealRate(st.seal_rate)}</strong>
+          <strong className="mono">{fmtSealRate(st.seal_rate, pctUnit)}</strong>
           <small>开板 {st.open_stock_count ?? '—'} 家</small>
         </div>
         <div className="ths-mood-cell">
@@ -211,7 +240,7 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
                       </td>
                       <td className="num mono up">
                         {row.last_price !== null ? row.last_price.toFixed(2) : '—'}{' '}
-                        <small>{fmtPctValue(row.change_pct)}</small>
+                        <small>{fmtPctValue(row.change_pct, pctUnit)}</small>
                       </td>
                       <td className="num mono">{fmtMoneyYi(row.seal_money)}</td>
                       <td className="mono muted-sm">{row.limit_up_time || '—'}</td>
@@ -254,7 +283,7 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
                           <span className="mono muted-sm">{row.ticker}</span>
                         </td>
                         <td className={`num mono ${(row.change_pct ?? 0) >= 0 ? 'up' : 'down'}`}>
-                          {fmtPctValue(row.change_pct)}
+                          {fmtPctValue(row.change_pct, pctUnit)}
                         </td>
                         <td className={`num mono ${isNetBuy ? 'up' : 'down'}`}>
                           <strong>{fmtMoneyYi(row.net_value)}</strong>
@@ -262,7 +291,7 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
                         <td className="num mono muted-sm">
                           {fmtMoneyYi(row.buy_value)} / {fmtMoneyYi(row.sell_value)}
                         </td>
-                        <td className="num mono">{fmtPctValue(row.net_rate)}</td>
+                        <td className="num mono">{fmtPctValue(row.net_rate, pctUnit)}</td>
                         <td className="wrap-cell muted-sm">{row.limit_reason || '—'}</td>
                         <td>{renderJumpButtons(row.thscode, row.ticker, row.name)}</td>
                       </tr>
@@ -323,7 +352,7 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
                   <span className="mono muted-sm">{tp.updated_at ? tp.updated_at.slice(0, 10) : ''}</span>
                 </div>
                 <h4>
-                  {tp.url ? (
+                  {isSafeHttpUrl(tp.url) ? (
                     <a href={tp.url} target="_blank" rel="noopener noreferrer">
                       {tp.title} ↗
                     </a>

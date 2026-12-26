@@ -2,11 +2,11 @@ name: Market Research Scan
 on:
   workflow_dispatch:
   schedule:
-    # Shanghai and HK time, with a late check after the daily fundamentals update.
+    # Shanghai and HK time; settle at 18:35 BJT (10:35 UTC), after daily-update catchup (18:17 BJT).
     - cron: '32,47 1 * * 1-5'
     - cron: '2,17,32,47 2,3,5,6,7 * * 1-5'
     - cron: '2,17 8 * * 1-5'
-    - cron: '12 10 * * 1-5'
+    - cron: '35 10 * * 1-5'
 permissions:
   contents: write
 concurrency:
@@ -27,22 +27,70 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Cache historical price data
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/prices
+          key: ${{ runner.os }}-prices-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-prices-
       - run: pip install httpx openpyxl
       - run: npm ci
       - run: python scripts/scan.py
       - run: node scripts/observe.mjs
       - name: Settle matured research records after close
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '12 10 * * 1-5'
-        continue-on-error: true
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '35 10 * * 1-5'
         run: |
           python scripts/history.py
           node scripts/verify.mjs
       - name: Publish dated observations
         run: |
-          git add public/data/research
-          if git diff --cached --quiet; then exit 0; fi
+          STAGE="${RUNNER_TEMP}/wc-research"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          HAS_PUB=0
+          HAS_ARCH=0
+          if [ -d public/data/research ]; then
+            cp -r public/data/research "$STAGE/research"
+            HAS_PUB=1
+          fi
+          if [ -d data/research-archive ]; then
+            cp -r data/research-archive "$STAGE/research-archive"
+            HAS_ARCH=1
+          fi
+          if [ "$HAS_PUB" -eq 0 ] && [ "$HAS_ARCH" -eq 0 ]; then
+            echo "No research output directories found."
+            exit 0
+          fi
+
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'data: record research observation'
-          git pull --rebase origin main
-          git push origin HEAD:main
+
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            if [ "$HAS_PUB" -eq 1 ]; then
+              rm -rf public/data/research
+              mkdir -p public/data
+              cp -r "$STAGE/research" public/data/research
+              git add -A public/data/research
+            fi
+            if [ "$HAS_ARCH" -eq 1 ]; then
+              rm -rf data/research-archive
+              mkdir -p data
+              cp -r "$STAGE/research-archive" data/research-archive
+              git add -A data/research-archive
+            fi
+            if git diff --cached --quiet; then
+              echo "Research outputs unchanged; nothing to commit."
+              exit 0
+            fi
+            git commit -m 'data: record research observation'
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push conflict on attempt ${attempt}; retrying after resetting onto latest origin/main..."
+            sleep 2
+          done
+          echo "::error::Failed to push research observations after 3 attempts."
+          exit 1

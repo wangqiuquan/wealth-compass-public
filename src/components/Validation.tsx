@@ -15,7 +15,8 @@ export function Validation(){
     if(!open)return;
     const ctrl=new AbortController();
     fetch('./data/research/validation.json',{cache:'no-cache',signal:ctrl.signal,referrerPolicy:'no-referrer'})
-      .then(r=>r.json()).then(d=>{if(!ctrl.signal.aborted){setData(d);setFailed(false);}})
+      .then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(d=>{if(!ctrl.signal.aborted){setData(d);setFailed(false);}})
       .catch(()=>{if(!ctrl.signal.aborted)setFailed(true);});
     return ()=>ctrl.abort();
   },[open]);
@@ -31,12 +32,13 @@ export function Validation(){
         '归档 '+data.tracking+' 条，含各风格和弃权。只统计有综合分的记录，流派页仅比较每日档案中指标达到 65 分的观点。各组可能重叠。'}</p>
       <div className="text-tabs">{[1,3,6,12,36].map(n=><button type="button" key={n} className={'text-tab '+(n===months?'active':'')} onClick={()=>setMonths(n)}>{n} 个月</button>)}</div>
       {data[type].map(g=>{
-        const t=g.data.find(x=>x.months===months)!;
+        const t=g.data.find(x=>x.months===months);
+        if(!t)return <p key={g.title}><strong>{g.title}</strong>　暂无 {months} 个月周期统计</p>;
         return <p key={g.title}><strong>{g.title}</strong>　到期 {t.count} · 未到期 {t.pending} · 缺数 {t.missing} {g.missingScore?'· 未评分 '+g.missingScore:''}
           {t.count>0?<><br/>跑赢基准 {t.wins}/{t.count} · 平均超额 {percent(t.avg)} · 平均最大回撤 {percent(t.dd)}
           {t.worst&&<><br/>最低相对表现　{t.worst.name} · {t.worst.date} · 对照 {t.worst.benchmark}　{percent(t.worst.excess)}</>}</>:' · 等待可验证结果'}</p>;
       })}
-      {type!=='groups'&&data.examples.map(x=><p key={x.name+x.date+x.check.period}>{x.name} · 利润同比从 {percent(x.check.prior)} 到 {percent(x.check.profit)}（{x.check.period}）</p>)}
+      {type!=='groups'&&data.examples.map((x,idx)=><p key={`${x.name}-${x.date}-${x.check.period}-${idx}`}>{x.name} · 利润同比从 {percent(x.check.prior)} 到 {percent(x.check.profit)}（{x.check.period}）</p>)}
       <p className="muted-sm">从记录日后首个共同交易日收盘起算。A 股用后复权价对照沪深 300，港股用价格对照恒生指数，ETF 对照对应指数。复权与价格指数的分红口径有差异。未计费用与滑点。重叠样本不独立，仅用于观察规则表现，不能推算未来胜率。</p>
     </>}
   </details>;

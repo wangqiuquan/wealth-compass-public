@@ -1,6 +1,7 @@
 import {Library,Reading,useShelf} from './Library';
 import React, { useMemo, useState } from 'react';
 import { BOOKS, BOOK_STAGES, CURATED_CHANNELS } from '../data/books';
+import { isSafeHttpUrl } from '../format';
 import type { BookStage, BookStatus } from '../types';
 
 interface Props {
@@ -247,7 +248,7 @@ export function BooksTab({ bookStatus, onSetStatus }: Props) {
         </div>
 
         <div className="channel-directory">
-          {filteredChannels.map((c) => (
+          {filteredChannels.filter((c) => isSafeHttpUrl(c.url)).map((c) => (
             <a
               key={c.name}
               className="channel-row"

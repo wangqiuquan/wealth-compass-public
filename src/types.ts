@@ -499,6 +499,12 @@ export interface ThsTopicItem {
   propagation_chain: string[];
 }
 
+export interface ThsPageBoardItem {
+  board_level: string;
+  stock_count: number;
+  promotion_rate: number | null;
+}
+
 export interface ThsPulseSnapshot {
   meta: {
     generated_at: string;
@@ -506,6 +512,9 @@ export interface ThsPulseSnapshot {
     source: string;
     request_count: number;
     degraded: boolean;
+    pct_unit?: 'pct' | 'ratio';
+    stale_sections?: string[];
+    notes?: string[];
     errors?: string[];
   };
   stats: {
@@ -518,7 +527,7 @@ export interface ThsPulseSnapshot {
     max_continue_days: number | null;
     mood_label: string;
     mood_note: string;
-    page_boards?: unknown[];
+    page_boards?: ThsPageBoardItem[];
   };
   limit_up_pool: ThsLimitUpItem[];
   dragon_tiger: {
@@ -578,6 +587,8 @@ export interface EtfProfileSnapshot {
     updated_this_run: number;
     request_count: number;
     degraded: boolean;
+    pct_unit?: 'pct' | 'ratio';
+    notes?: string[];
     errors?: string[];
   };
   items: Record<string, EtfProfileItem>;

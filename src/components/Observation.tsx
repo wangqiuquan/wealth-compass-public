@@ -1,7 +1,13 @@
 import {useEffect,useState} from 'react';
 import {useFeed} from '../services/live';
 import {evaluateFacts, interpret, type Facts} from '../services/research';
-import {fetchValidationSummary, fmtStatPct, type ValidationSummary} from '../services/validationStats';
+import {
+  fetchValidationSummary,
+  formatDrawdownRange,
+  formatForwardSettlementNote,
+  formatWinRateRange,
+  type ValidationSummary,
+} from '../services/validationStats';
 import type {MasterStylePref, WatchItem} from '../types';
 
 type Pick=Facts & {name:string;id:string;change:number;peGrid:number[]};
@@ -29,7 +35,9 @@ export async function quotes(rows:{id:string}[]){
     if(f.length<35||!(+f[3]>0))continue;
     const id=f[2]+'.'+f[0].slice(2,4).toUpperCase();
     const stamp=f[30].replace(/\D/g,'');
-    if(stamp.length===14)map[id]={price:+f[3],change:+f[32]/100,stamp};
+    const rawChange=Number(f[32]);
+    const change=f[32]!==''&&f[32]!=='-'&&Number.isFinite(rawChange)?rawChange/100:NaN;
+    if(stamp.length===14)map[id]={price:+f[3],change,stamp};
   }
   return map;
 }
@@ -87,9 +95,10 @@ export function Observation({
     const minStamp=(snap.asOf?.[x.id.split('.')[1]]??snap.at).slice(0,19).replace(/\D/g,'');
     const use=q && q.stamp.slice(0,8)>=(x.date??'').replace(/-/g,'') && (q.stamp>=minStamp || q.price===x.price);
     const price=use?q.price:x.price;
-    const pe=x.pe!*price/x.price;
-    const rank=price===x.price?x.rank:x.peGrid.filter(v=>v<pe).length/x.peGrid.length;
-    const f={...x,price,pe,rank};
+    const change=use&&q&&Number.isFinite(q.change)?q.change:x.change;
+    const pe=x.pe!=null&&Number.isFinite(x.pe)&&x.price>0?x.pe*price/x.price:null;
+    const rank=price===x.price||pe===null||!x.peGrid?.length?x.rank:x.peGrid.filter(v=>v<pe).length/x.peGrid.length;
+    const f={...x,price,change,pe,rank};
     const d=evaluateFacts(f,style);
     return {x,q:use?q:null,d,f};
   }).sort((a,b)=>(b.d.score??-1)-(a.d.score??-1));
@@ -100,15 +109,7 @@ export function Observation({
     <p className="muted-sm">盘中约每 15 分钟扫描 · 候选报价约 45 秒刷新 · 价格变化按上次横向 PE 分布估算。研究样本仅供比较。</p>
     <div className="obs-cred-strip mono">
       <strong>实证提示：</strong>
-      仅作研究初筛（历史回放 12M 跑赢基准胜率{' '}
-      {valSummary?.oneil12m && valSummary?.graham12m
-        ? `${fmtStatPct(valSummary.oneil12m.winRate)}–${fmtStatPct(valSummary.graham12m.winRate)}`
-        : '48.7%–51.0%'}
-      ，平均回撤{' '}
-      {valSummary?.graham12m && valSummary?.oneil12m
-        ? `${fmtStatPct(valSummary.graham12m.avgDd)} ~ ${fmtStatPct(valSummary.oneil12m.avgDd)}`
-        : '-26.5% ~ -32.9%'}
-      ，上线前向已归档 {valSummary?.tracking ?? '—'} 条 / 到期 {valSummary?.settledForwardCount ?? 0} 条，切勿按高分直接跟单）
+      仅作研究初筛（历史回放 12M 跑赢基准胜率 {formatWinRateRange(valSummary)}，平均回撤 {formatDrawdownRange(valSummary)}，{formatForwardSettlementNote(valSummary)}，切勿按高分直接跟单）
     </div>
     <details><summary>各市场覆盖与筛选规则</summary>
       {counts.map(([k,v])=><p key={k}>{k} · 行情日 {v.asof||'未知'} · 通过数据检查 {v.screened} / {v.total} · 零成交 {v.halted}{v.noQuote==null?' · 缺数或 PE 不适用 '+v.missing:
@@ -157,7 +158,7 @@ export function Observation({
     <details><summary>最近的入选、变化和退出</summary>
     {snap.recent.filter(x=>x.style===style).slice(0,20).map(x=>{
       const rw = idToWatchItem(x.id, x.name);
-      return <p key={x.episode+x.at} className="obs-recent-row">
+      return <p key={`${x.style}-${x.episode}-${x.event}-${x.at}`} className="obs-recent-row">
         <span>{clock(x.at)} · {x.name} · {events[x.event]} · {x.price}　{x.reason}</span>
         {rw && onOpenChart && <button type="button" className="obs-inline-jump" onClick={()=>onOpenChart(rw)}>看盘 →</button>}
       </p>;

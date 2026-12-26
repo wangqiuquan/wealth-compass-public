@@ -11,7 +11,7 @@ export function heikinAshi(rows: KLineData[], previous?: KLineData) {
   return rows.map((bar) => {
     const close = (bar.open + bar.high + bar.low + bar.close) / 4;
     const open: number = previous ? (previous.open + previous.close) / 2 : (bar.open + bar.close) / 2;
-    previous = { ...bar, open, close, high: Math.max(open, bar.high), low: Math.min(open, bar.low) };
+    previous = { ...bar, open, close, high: Math.max(open, close, bar.high), low: Math.min(open, close, bar.low) };
     return previous;
   });
 }
@@ -62,19 +62,21 @@ function position(direction: number): OverlayTemplate {
     totalStep: 2,
     needDefaultPointFigure: true,
     performEventMoveForDrawing({ points, performPoint: p }) {
-      const price = p.value!;
+      if (p.value == null || !Number.isFinite(p.value) || p.dataIndex == null) return;
+      const price = p.value;
       const delta = Math.max(Math.abs(price) * 0.012, 0.001) * direction;
       points[1] = { ...p, value: price + delta * 2 };
       points[2] = { ...p, value: price - delta };
-      points[3] = { dataIndex: p.dataIndex! + 26, value: price };
+      points[3] = { dataIndex: p.dataIndex + 26, value: price };
     },
     performEventPressedMove({ points, performPointIndex: i }) {
       const [entry, target, stop, end] = points;
-      if (!end) return;
+      if (!entry || !target || !stop || !end) return;
+      if (entry.value == null || target.value == null || stop.value == null) return;
       // v10 has already moved the dragged point. Keep the opposite handles independent.
       if (i === 0) Object.assign(entry, timeOf(target));
-      if (i === 3 && end.dataIndex! <= entry.dataIndex!)
-        Object.assign(end, { dataIndex: entry.dataIndex! + 1, timestamp: undefined });
+      if (i === 3 && entry.dataIndex != null && end.dataIndex != null && end.dataIndex <= entry.dataIndex)
+        Object.assign(end, { dataIndex: entry.dataIndex + 1, timestamp: undefined });
       Object.assign(target, timeOf(entry));
       Object.assign(stop, timeOf(entry));
       const eps = 1e-6;
@@ -82,17 +84,20 @@ function position(direction: number): OverlayTemplate {
         entry.value =
           direction *
           Math.max(
-            stop.value! * direction + eps,
-            Math.min(target.value! * direction - eps, entry.value! * direction),
+            stop.value * direction + eps,
+            Math.min(target.value * direction - eps, entry.value * direction),
           );
-      target.value = direction * Math.max(entry.value! * direction + eps, target.value! * direction);
-      stop.value = direction * Math.min(entry.value! * direction - eps, stop.value! * direction);
+      target.value = direction * Math.max(entry.value * direction + eps, target.value * direction);
+      stop.value = direction * Math.min(entry.value * direction - eps, stop.value * direction);
       end.value = entry.value;
     },
     createPointFigures({ chart, coordinates, overlay, bounding }) {
       const [a, b, c, d] = coordinates;
-      if (!d) return [];
-      const [price, tp, sl] = overlay.points.map((p) => p.value!);
+      if (!a || !b || !c || !d) return [];
+      const [price, tp, sl] = overlay.points.map((p) => p?.value);
+      if (price == null || tp == null || sl == null || !Number.isFinite(price) || !Number.isFinite(tp) || !Number.isFinite(sl)) {
+        return [];
+      }
       const gain = Math.abs(tp - price),
         loss = Math.abs(sl - price);
       const dec = chart.getSymbol()?.pricePrecision ?? 2;
@@ -141,20 +146,23 @@ export function registerProOverlays() {
       totalStep: ['noteText', 'priceAlert'].includes(name) ? 2 : 3,
       needDefaultPointFigure: true,
       createPointFigures({ coordinates: [a, b], overlay, chart, bounding, xAxis }) {
+        if (!a) return [];
         const [p, q] = overlay.points;
         const dec = chart.getSymbol()?.pricePrecision ?? 2;
         const text = overlay.extendData?.text || '双击编辑';
         const color = overlay.styles?.line?.color ?? '#405977';
-        if (name === 'priceAlert')
+        if (name === 'priceAlert') {
+          if (p?.value == null || !Number.isFinite(p.value)) return [];
           return [
             line({ x: 0, y: a.y }, { x: bounding.width, y: a.y }),
             label(
               4,
               a.y,
-              (overlay.extendData?.direction === 'down' ? '下穿 ' : '上穿 ') + p.value!.toFixed(dec),
+              (overlay.extendData?.direction === 'down' ? '下穿 ' : '上穿 ') + p.value.toFixed(dec),
               color,
             ),
           ];
+        }
         if (name === 'noteText') return [label(a.x, a.y, text, color)];
         if (!b) return [];
         if (name === 'noteArrow') {
@@ -164,8 +172,11 @@ export function registerProOverlays() {
         }
         const figs = [box(a, b, 'rgba(96,140,202,.14)'), line(a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }, a)];
         if (name === 'rect') return figs;
-        const diff = q.value! - p.value!;
-        const bars = Math.abs(xAxis!.convertFromPixel(b.x) - xAxis!.convertFromPixel(a.x)) + 1;
+        if (p?.value == null || q?.value == null || !Number.isFinite(p.value) || !Number.isFinite(q.value) || !xAxis) {
+          return figs;
+        }
+        const diff = q.value - p.value;
+        const bars = Math.abs(xAxis.convertFromPixel(b.x) - xAxis.convertFromPixel(a.x)) + 1;
         const day = (t: number) => Math.floor((t + 28800000) / 86400000);
         const days = p.timestamp && q.timestamp ? Math.abs(day(q.timestamp) - day(p.timestamp)) + '天' : '日期未知';
         return [
@@ -174,7 +185,7 @@ export function registerProOverlays() {
           label(
             Math.max(1, Math.min(a.x, b.x, bounding.width - 235)),
             Math.max(12, Math.min(a.y, b.y) - 12),
-            diff.toFixed(dec) + '  ' + pct(diff, p.value!) + '  ·  ' + bars + '根 / ' + days,
+            diff.toFixed(dec) + '  ' + pct(diff, p.value) + '  ·  ' + bars + '根 / ' + days,
           ),
         ];
       },

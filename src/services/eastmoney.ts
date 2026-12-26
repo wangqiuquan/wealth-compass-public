@@ -102,34 +102,47 @@ export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 8
     script.src = fullUrl;
 
     let done = false;
-    const cleanup = () => {
+    const win = window as unknown as Record<string, unknown>;
+    const cleanup = (timedOut = false) => {
       if (timer) window.clearTimeout(timer);
       script.remove();
+      if (timedOut) {
+        // Keep a no-op callback briefly so slow responses do not throw a global TypeError.
+        win[cbName] = () => {};
+        window.setTimeout(() => {
+          try {
+            delete win[cbName];
+          } catch {
+            win[cbName] = undefined;
+          }
+        }, 30000);
+        return;
+      }
       try {
-        delete (window as unknown as Record<string, unknown>)[cbName];
+        delete win[cbName];
       } catch {
-        (window as unknown as Record<string, unknown>)[cbName] = undefined;
+        win[cbName] = undefined;
       }
     };
 
     const timer = window.setTimeout(() => {
       if (done) return;
       done = true;
-      cleanup();
+      cleanup(true);
       reject(new Error('请求超时'));
     }, timeoutMs);
 
-    (window as unknown as Record<string, unknown>)[cbName] = (payload: T) => {
+    win[cbName] = (payload: T) => {
       if (done) return;
       done = true;
-      cleanup();
+      cleanup(false);
       resolve(payload);
     };
 
     script.onerror = () => {
       if (done) return;
       done = true;
-      cleanup();
+      cleanup(false);
       reject(new Error('网络加载失败'));
     };
 
@@ -137,8 +150,10 @@ export function jsonpRequest<T>(url: string, callbackParam = 'cb', timeoutMs = 8
   });
 }
 
-// Share simultaneous lookups across panes and pause an unavailable history endpoint.
+// Share simultaneous lookups across panes and pause an unavailable history endpoint
+// only after consecutive real (non-abort) failures.
 let historyRetryAt = 0;
+let historyFailCount = 0;
 const pending = new Map<string,Promise<unknown>>();
 function sharedRequest<T>(key: string, load:()=>Promise<T>): Promise<T> {
   const existing = pending.get(key);
@@ -148,20 +163,49 @@ function sharedRequest<T>(key: string, load:()=>Promise<T>): Promise<T> {
   return request;
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T> {
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError');
+}
+
+function makeAbortError(): Error {
+  try {
+    return new DOMException('Aborted', 'AbortError');
+  } catch {
+    const e = new Error('Aborted');
+    e.name = 'AbortError';
+    return e;
+  }
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw makeAbortError();
   const historical = url.includes('/fqkline/get?');
-  if (historical && Date.now()<historyRetryAt) throw new Error('历史源暂缓重试');
+  if (historical && Date.now() < historyRetryAt) throw new Error('历史源暂缓重试');
   const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { cache:'no-store', signal: ctrl.signal, referrerPolicy: 'no-referrer' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return (await resp.json()) as T;
+    const data = (await resp.json()) as T;
+    if (historical) {
+      historyFailCount = 0;
+      historyRetryAt = 0;
+    }
+    return data;
   } catch (e) {
-    if (historical) historyRetryAt = Date.now() + 60000;
+    if (signal?.aborted) throw makeAbortError();
+    if (historical && !isAbortError(e)) {
+      historyFailCount += 1;
+      if (historyFailCount >= 3) {
+        historyRetryAt = Date.now() + 60000;
+      }
+    }
     throw e;
   } finally {
     window.clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -198,7 +242,8 @@ export function inferSecid(code: string, exchHint?: string): { exch: 'SH' | 'SZ'
   if (exchHint === 'SH' || exchHint === 'SZ') {
     return { exch: exchHint, secid: `${exchHint === 'SH' ? '1' : '0'}.${c}` };
   }
-  const isSh = c.startsWith('6') || c.startsWith('5') || c.startsWith('9');
+  // Narrow to Shanghai B-share 900xxx so BSE 920xxx is not misclassified as SH.
+  const isSh = !c.startsWith('920') && (c.startsWith('6') || c.startsWith('5') || c.startsWith('900'));
   return { exch: isSh ? 'SH' : 'SZ', secid: `${isSh ? '1' : '0'}.${c}` };
 }
 
@@ -242,72 +287,84 @@ function decodeUnicodeEscapes(str: string): string {
    1. Search: Tencent Smartbox primary + EastMoney suggest fallback
    ========================================================================== */
 
+// Serialize Tencent Smartbox requests because upstream writes to the single global window.v_hint.
+let smartboxQueue: Promise<unknown> = Promise.resolve();
+
 function searchViaTencentSmartbox(query: string): Promise<SearchCandidate[]> {
-  return new Promise((resolve) => {
-    const script = document.createElement('script');
-    script.async = true;
-    script.referrerPolicy = 'no-referrer';
-    script.src = `https://smartbox.gtimg.cn/s3/?v=2&q=${encodeURIComponent(query)}&t=all&r=${Date.now()}`;
-    let done = false;
-    const win = window as unknown as { v_hint?: string };
+  const task = () =>
+    new Promise<SearchCandidate[]>((resolve) => {
+      const win = window as unknown as { v_hint?: string };
+      // Clear stale result before injecting the next script.
+      win.v_hint = '';
 
-    const cleanup = () => {
-      if (timer) window.clearTimeout(timer);
-      script.remove();
-    };
+      const script = document.createElement('script');
+      script.async = true;
+      script.referrerPolicy = 'no-referrer';
+      script.src = `https://smartbox.gtimg.cn/s3/?v=2&q=${encodeURIComponent(query)}&t=all&r=${Date.now()}`;
+      let done = false;
 
-    const timer = window.setTimeout(() => {
-      if (done) return;
-      done = true;
-      cleanup();
-      resolve([]);
-    }, 4500);
+      const cleanup = () => {
+        if (timer) window.clearTimeout(timer);
+        script.remove();
+      };
 
-    script.onload = () => {
-      if (done) return;
-      done = true;
-      const raw = String(win.v_hint || '');
-      cleanup();
-      if (!raw) {
+      const timer = window.setTimeout(() => {
+        if (done) return;
+        done = true;
+        cleanup();
         resolve([]);
-        return;
-      }
-      const out: SearchCandidate[] = [];
-      const seen = new Set<string>();
-      for (const row of raw.split('^')) {
-        const parts = row.split('~');
-        if (parts.length < 5) continue;
-        const mkt = parts[0].toLowerCase();
-        if (mkt !== 'sh' && mkt !== 'sz') continue;
-        const code = parts[1].trim();
-        const name = decodeUnicodeEscapes(parts[2].trim());
-        const kind = parts[4].trim().toUpperCase();
-        if (!/^\d{6}$/.test(code) || !name) continue;
-        const isEtf = kind === 'ETF' || kind === 'LOF' || inferIsEtf(code, name);
-        const isStock = kind.startsWith('GP-A') || (!isEtf && kind === 'GP');
-        if (!isStock && !isEtf) continue;
-        const exch: 'SH' | 'SZ' = mkt === 'sh' ? 'SH' : 'SZ';
-        const secid = `${exch === 'SH' ? '1' : '0'}.${code}`;
-        if (seen.has(secid)) continue;
-        seen.add(secid);
-        let typeLabel = exch === 'SH' ? '沪A' : '深A';
-        if (isEtf) typeLabel = 'ETF';
-        else if (code.startsWith('688')) typeLabel = '科创板';
-        else if (code.startsWith('300') || code.startsWith('301')) typeLabel = '创业板';
-        out.push({ code, name, secid, exch, isEtf, typeLabel });
-      }
-      resolve(out.slice(0, 10));
-    };
+      }, 4500);
 
-    script.onerror = () => {
-      if (done) return;
-      done = true;
-      cleanup();
-      resolve([]);
-    };
+      script.onload = () => {
+        if (done) return;
+        done = true;
+        const raw = String(win.v_hint || '');
+        win.v_hint = '';
+        cleanup();
+        if (!raw) {
+          resolve([]);
+          return;
+        }
+        const out: SearchCandidate[] = [];
+        const seen = new Set<string>();
+        for (const row of raw.split('^')) {
+          const parts = row.split('~');
+          if (parts.length < 5) continue;
+          const mkt = parts[0].toLowerCase();
+          if (mkt !== 'sh' && mkt !== 'sz') continue;
+          const code = parts[1].trim();
+          const name = decodeUnicodeEscapes(parts[2].trim());
+          const kind = parts[4].trim().toUpperCase();
+          if (!/^\d{6}$/.test(code) || !name) continue;
+          const isEtf = kind === 'ETF' || kind === 'LOF' || inferIsEtf(code, name);
+          const isStock = kind.startsWith('GP-A') || (!isEtf && kind === 'GP');
+          if (!isStock && !isEtf) continue;
+          const exch: 'SH' | 'SZ' = mkt === 'sh' ? 'SH' : 'SZ';
+          const secid = `${exch === 'SH' ? '1' : '0'}.${code}`;
+          if (seen.has(secid)) continue;
+          seen.add(secid);
+          let typeLabel = exch === 'SH' ? '沪A' : '深A';
+          if (isEtf) typeLabel = 'ETF';
+          else if (code.startsWith('688')) typeLabel = '科创板';
+          else if (code.startsWith('300') || code.startsWith('301')) typeLabel = '创业板';
+          out.push({ code, name, secid, exch, isEtf, typeLabel });
+        }
+        resolve(out.slice(0, 10));
+      };
 
-    document.head.appendChild(script);
-  });
+      script.onerror = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve([]);
+      };
+
+      document.head.appendChild(script);
+    });
+
+  const next = smartboxQueue.then(task, task);
+  smartboxQueue = next.catch(() => []);
+  return next;
 }
 
 const VALID_STOCK_TYPES = new Set(['沪A', '深A', '创业板', '科创板']);
@@ -385,19 +442,24 @@ function parseBook(
   return { bids: side(bid), asks: side(ask), outside: safeNum(get(outside)), inside: safeNum(get(inside)) };
 }
 
-// Only request a second snapshot if the Tencent book is incomplete.
+const bookThrottleAt = new Map<string, number>();
+
+// Only request a second snapshot if the Tencent book is completely empty or missing inside/outside volume,
+// throttled to at most once every 30s per symbol to avoid limit-up/down hammering.
 export async function supplementBook(q: LiveQuote): Promise<OrderBook | undefined> {
   const book = q.book;
-  if (
-    !book ||
-    q.source !== 'tencent' ||
-    (book.inside !== null &&
-      book.outside !== null &&
-      [...book.asks, ...book.bids].every((l) => l.price !== null && l.lots !== null))
-  )
-    return book;
+  if (!book || q.source !== 'tencent') return book;
+  const levels = [...book.asks, ...book.bids];
+  const allLevelsEmpty = levels.every((l) => l.price === null && l.lots === null);
+  const missingFlowVol = book.inside === null || book.outside === null;
+  if (!allLevelsEmpty && !missingFlowVol) return book;
+
+  const lastAt = bookThrottleAt.get(q.secid) ?? 0;
+  if (Date.now() - lastAt < 30_000) return book;
+  bookThrottleAt.set(q.secid, Date.now());
+
   const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(q.secid)}&fields=f59,${BOOK_FIELDS}`;
-  const resp = await fetchJsonWithTimeout<{ data?: Record<string, unknown> }>(url).catch(() => null);
+  const resp = await fetchJsonWithFallback<{ data?: Record<string, unknown> }>(url, 'cb').catch(() => null);
   if (!resp?.data) return book;
   const d = resp.data;
   const extra = parseBook((i) => d['f' + i], 19, 39, -2, 10 ** (safeNum(d.f59) ?? q.decimals), 49, 161);
@@ -590,7 +652,6 @@ async function fetchKlineViaTencent(
     const rows = (payload?.data?.[sym]?.[key] as unknown[][] | undefined) || [];
     const bars: KlineBar[] = [];
     const seen = new Set<number>();
-    let prevClose = 0;
 
     for (const row of rows) {
       if (!Array.isArray(row) || row.length < 6) continue;
@@ -606,8 +667,6 @@ async function fetchKlineViaTencent(
       const volume = Number(row[5]) || 0;
       if (!Number.isFinite(close) || close <= 0) continue;
       seen.add(ts);
-      const pctChg = prevClose > 0 ? close / prevClose - 1 : 0;
-      prevClose = close;
       bars.push({
         time: ts,
         label,
@@ -617,10 +676,15 @@ async function fetchKlineViaTencent(
         close,
         volume,
         amount: volume * close * 100,
-        pctChg,
+        pctChg: 0,
       });
     }
     bars.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+    let prevClose: number | null = null;
+    for (const bar of bars) {
+      bar.pctChg = prevClose !== null && Math.abs(prevClose) > 1e-6 ? (bar.close - prevClose) / Math.abs(prevClose) : 0;
+      prevClose = bar.close;
+    }
     if (!bars.length) throw new Error('腾讯分钟K线为空');
     return bars;
   }
@@ -628,6 +692,7 @@ async function fetchKlineViaTencent(
   // Daily / Weekly / Monthly bars
   const period = klt === 102 ? 'week' : klt === 103 ? 'month' : 'day';
   const adj = fqt === 1 ? 'qfq' : fqt === 2 ? 'hfq' : '';
+  const allowNonPositive = fqt === 1;
   const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sym},${period},,,${Math.min(limit, 640)},${adj}`;
   const payload = await fetchJsonWithTimeout<{ data?: Record<string, Record<string, unknown>> }>(url, 8500);
   const bucket = payload?.data?.[sym] || {};
@@ -638,7 +703,6 @@ async function fetchKlineViaTencent(
 
   const bars: KlineBar[] = [];
   const seen = new Set<string>();
-  let prevClose = 0;
 
   for (const row of rows) {
     if (!Array.isArray(row) || row.length < 6) continue;
@@ -649,10 +713,8 @@ async function fetchKlineViaTencent(
     const high = Number(row[3]);
     const low = Number(row[4]);
     const volume = Number(row[5]) || 0;
-    if (!Number.isFinite(close) || close <= 0) continue;
+    if (!Number.isFinite(close) || (!allowNonPositive && close <= 0)) continue;
     seen.add(d);
-    const pctChg = prevClose > 0 ? close / prevClose - 1 : 0;
-    prevClose = close;
     bars.push({
       time: d,
       label: d,
@@ -661,11 +723,16 @@ async function fetchKlineViaTencent(
       low: Number.isFinite(low) ? low : close,
       close,
       volume,
-      amount: volume * close * 100,
-      pctChg,
+      amount: Math.max(0, volume * Math.abs(close) * 100),
+      pctChg: 0,
     });
   }
   bars.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  let prevClose: number | null = null;
+  for (const bar of bars) {
+    bar.pctChg = prevClose !== null && Math.abs(prevClose) > 1e-6 ? (bar.close - prevClose) / Math.abs(prevClose) : 0;
+    prevClose = bar.close;
+  }
   if (!bars.length) throw new Error('腾讯K线为空');
   return bars;
 }
@@ -728,7 +795,7 @@ async function loadKline(
   try {
     return await fetchKlineViaTencent(secid, klt, fqt, limit);
   } catch {
-    return fetchKlineViaEastMoney(secid, klt, fqt, limit);
+    return fetchKlineViaEastMoney(secid, klt, fqt, limit, fqt === 1 && klt >= 101);
   }
 }
 
@@ -748,9 +815,10 @@ async function fetchTencentFqklineSegment(
   start: string,
   end: string,
   adj: '' | 'qfq' | 'hfq',
+  signal?: AbortSignal,
 ): Promise<KlineBar[]> {
   const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sym},${period},${start},${end},640,${adj}`;
-  const payload = await fetchJsonWithTimeout<{ data?: Record<string, Record<string, unknown>> }>(url, 9000);
+  const payload = await fetchJsonWithTimeout<{ data?: Record<string, Record<string, unknown>> }>(url, 9000, signal);
   const bucket = payload?.data?.[sym] || {};
   const rows =
     ((adj ? bucket[`${adj}${period}`] : undefined) as unknown[][] | undefined) ||
@@ -812,14 +880,16 @@ function mergeAndSortFullBars(chunks: KlineBar[][]): KlineBar[] {
  * - Month (103): single request (640 bars covers 53+ years).
  * Preserves negative early qfq prices on high-dividend blue chips.
  */
-export function fetchFullKline(secid:string,klt:101|102|103=101,fqt:0|1|2=1) {
-  return sharedRequest(['full',secid,klt,fqt].join('/'),()=>loadFull(secid,klt,fqt));
+export function fetchFullKline(secid: string, klt: 101 | 102 | 103 = 101, fqt: 0 | 1 | 2 = 1, signal?: AbortSignal) {
+  if (signal) return loadFull(secid, klt, fqt, signal);
+  return sharedRequest(['full', secid, klt, fqt].join('/'), () => loadFull(secid, klt, fqt));
 }
 
 async function loadFull(
   secid: string,
   klt: 101 | 102 | 103,
   fqt: 0 | 1 | 2,
+  signal?: AbortSignal,
 ): Promise<KlineBar[]> {
   const sym = secidToTencentSym(secid);
   const adj: '' | 'qfq' | 'hfq' = fqt === 1 ? 'qfq' : fqt === 2 ? 'hfq' : '';
@@ -831,24 +901,24 @@ async function loadFull(
     let chunks: KlineBar[][] = [];
 
     if (klt === 103) {
-      chunks = [await fetchTencentFqklineSegment(sym, 'month', '1991-01-01', todayStr, adj)];
+      chunks = [await fetchTencentFqklineSegment(sym, 'month', '1991-01-01', todayStr, adj, signal)];
     } else if (klt === 102) {
-      // Split 1991-01-01..today into 3 segments (~12 years each, ~600 weeks <= 640 cap)
-      const totalDays = Math.max(3, Math.ceil((today.getTime() - origin.getTime()) / 86400000));
-      const span = Math.ceil(totalDays / 3);
+      // Dynamic 10-year segments (~520 weeks each <= 640 cap) so 2027+ never silently truncates.
       const segs: [string, string][] = [];
-      let cur = new Date(origin.getTime());
-      for (let i = 0; i < 3; i++) {
-        const endD = i === 2 ? today : addDays(cur, span);
-        const clampedEnd = endD.getTime() > today.getTime() ? today : endD;
-        segs.push([fmtDateISO(cur), fmtDateISO(clampedEnd)]);
-        cur = addDays(clampedEnd, 1);
-        if (cur.getTime() > today.getTime()) break;
+      let curYear = origin.getFullYear();
+      const endYear = today.getFullYear();
+      while (curYear <= endYear) {
+        const s = `${curYear}-01-01`;
+        const segEndYear = Math.min(curYear + 9, endYear);
+        const e = segEndYear === endYear ? todayStr : `${segEndYear}-12-31`;
+        segs.push([s, e]);
+        curYear = segEndYear + 1;
       }
       const results = await Promise.allSettled(
-        segs.map(([s, e]) => fetchTencentFqklineSegment(sym, 'week', s, e, adj)),
+        segs.map(([s, e]) => fetchTencentFqklineSegment(sym, 'week', s, e, adj, signal)),
       );
-      if (results.some(r=>r.status==='rejected')) throw new Error('部分历史分段缺失');
+      if (signal?.aborted) throw makeAbortError();
+      if (results.some((r) => r.status === 'rejected')) throw new Error('部分历史分段缺失');
       chunks = results
         .filter((r): r is PromiseFulfilledResult<KlineBar[]> => r.status === 'fulfilled')
         .map((r) => r.value);
@@ -867,10 +937,12 @@ async function loadFull(
       let consecutiveEmpty = 0;
       const batchSize = 2;
       for (let i = 0; i < segsDesc.length; i += batchSize) {
+        if (signal?.aborted) throw makeAbortError();
         const batch = segsDesc.slice(i, i + batchSize);
         const results = await Promise.allSettled(
-          batch.map(([s, e]) => fetchTencentFqklineSegment(sym, 'day', s, e, adj)),
+          batch.map(([s, e]) => fetchTencentFqklineSegment(sym, 'day', s, e, adj, signal)),
         );
+        if (signal?.aborted) throw makeAbortError();
         let stopEarly = false;
         for (const r of results) {
           if (r.status === 'fulfilled') {
@@ -887,11 +959,9 @@ async function loadFull(
             throw new Error('部分历史分段缺失');
           }
         }
-        // Only stop early if we have already collected valid bars and hit consecutive empty windows
         if (stopEarly || (consecutiveEmpty >= 2 && chunks.length > 0)) {
           break;
         }
-        // If an early batch returned all empty and no error (e.g. brand-new listing), stop after 2 consecutive empties
         if (consecutiveEmpty >= 2 && i >= batchSize) {
           break;
         }
@@ -901,8 +971,9 @@ async function loadFull(
     const merged = mergeAndSortFullBars(chunks);
     if (!merged.length) throw new Error('腾讯全历史K线为空');
     return merged;
-  } catch {
-    const fallback = await fetchKlineViaEastMoney(secid, klt, fqt, 8000, true);
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) throw makeAbortError();
+    const fallback = await fetchKlineViaEastMoney(secid, klt, fqt, 12000, fqt === 1);
     if (!fallback.length) throw new Error('历史 K 线暂缺');
     return fallback;
   }
@@ -928,8 +999,7 @@ async function fetchIntradayViaTencent(secid: string): Promise<IntradayResult> {
   const preClose = Number(node?.qt?.[sym]?.[4]) || Number(rows[0].split(' ')[1]) || 0;
 
   const seen = new Set<number>();
-  const points: IntradayResult['points'] = [];
-  let prevCumVol = 0;
+  const rawPts: { time: number; label: string; price: number; cumVol: number; cumAmt: number }[] = [];
 
   for (const row of rows) {
     const p = row.trim().split(/\s+/);
@@ -943,13 +1013,17 @@ async function fetchIntradayViaTencent(secid: string): Promise<IntradayResult> {
     const cumVol = Number(p[2]) || 0;
     const cumAmt = Number(p[3]) || 0;
     if (!Number.isFinite(price) || price <= 0) continue;
-    const volDelta = Math.max(0, cumVol - prevCumVol);
-    prevCumVol = cumVol;
-    const avgPrice = cumVol > 0 && cumAmt > 0 ? cumAmt / (cumVol * 100) : price;
     seen.add(ts);
-    points.push({ time: ts, label, price, avgPrice, volume: volDelta });
+    rawPts.push({ time: ts, label, price, cumVol, cumAmt });
   }
-  points.sort((a, b) => a.time - b.time);
+  rawPts.sort((a, b) => a.time - b.time);
+  let prevCumVol = 0;
+  const points: IntradayResult['points'] = rawPts.map((pt) => {
+    const volDelta = Math.max(0, pt.cumVol - prevCumVol);
+    prevCumVol = pt.cumVol;
+    const avgPrice = pt.cumVol > 0 && pt.cumAmt > 0 ? pt.cumAmt / (pt.cumVol * 100) : pt.price;
+    return { time: pt.time, label: pt.label, price: pt.price, avgPrice, volume: volDelta };
+  });
   return { preClose, points };
 }
 
@@ -1089,7 +1163,8 @@ export async function fetchStockCashflow(code: string, exch: 'SH' | 'SZ'): Promi
       const fin = safeNum(row.NETCASH_FINANCE);
       const ocfYi = ocf !== null ? Math.round((ocf / 1e8) * 100) / 100 : null;
       const capexYi = capexRaw !== null ? Math.round((Math.abs(capexRaw) / 1e8) * 100) / 100 : null;
-      const fcfYi = ocfYi !== null ? Math.round((ocfYi - (capexYi ?? 0)) * 100) / 100 : null;
+      // Do not substitute 0 for missing capex; leave fcfYi null to avoid overstating FCF.
+      const fcfYi = ocfYi !== null && capexYi !== null ? Math.round((ocfYi - capexYi) * 100) / 100 : null;
       out.push({
         report_date: rd,
         period: formatReportLabel(rd),

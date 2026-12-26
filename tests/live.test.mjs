@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 
 // Exercise the same TypeScript modules as the browser without a second build tree.
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/analysis'; export * from './src/services/catalog'; export * from './src/data/books'; export * from './src/data/readingGuide'; export * from './src/services/live'; export * from './src/services/eastmoney';",
+  stdin: { contents: "export * from './src/services/masters'; export * from './src/services/analysis'; export * from './src/services/catalog'; export * from './src/data/books'; export * from './src/data/readingGuide'; export * from './src/services/live'; export * from './src/services/eastmoney'; export * from './src/format'; export * from './src/storage'; export * from './src/services/smc'; export * from './src/services/research';",
     resolveDir: process.cwd() },
   bundle: true, format: 'esm', write: false,
 });
@@ -141,4 +141,95 @@ test('buildFinancialOneLiner produces accurate plain-Chinese tone and tags',()=>
  assert.match(warn.sentence,/同步下滑/);
  assert.match(warn.sentence,/纸面富贵/);
  assert.match(warn.sentence,/资产负债率偏高/);
+});
+
+test('hardening regressions: format, URL guard, negative PE/RSI/BOLL, safety cap, momentum abstain, SMC OB', () => {
+  // format.ts
+  assert.equal(api.fmtPrice(-3.4567), '-3.457');
+  assert.equal(api.isSafeHttpUrl('https://example.com/a'), true);
+  assert.equal(api.isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(api.isSafeHttpUrl('http://example.com/b'), true);
+  assert.match(api.todayDateKey(Date.parse('2026-12-26T16:30:00Z')), /^2026-12-27$/);
+
+  // calcRSI flat -> 50 & calcRSIAligned pads leading whitespace
+  const flatBars = Array.from({ length: 12 }, (_, i) => ({
+    time: `2026-12-${String(i + 1).padStart(2, '0')}`,
+    label: `2026-12-${String(i + 1).padStart(2, '0')}`,
+    open: 10, high: 10, low: 10, close: 10, volume: 100, pctChg: 0,
+  }));
+  const rsiFlat = api.calcRSI(flatBars, 6);
+  assert.equal(rsiFlat[0].value, 50);
+  const rsiAligned = api.calcRSIAligned(flatBars, 6);
+  assert.equal(rsiAligned.length, flatBars.length);
+  assert.equal('value' in rsiAligned[0], false);
+  assert.equal(rsiAligned[6].value, 50);
+
+  // calcBOLL negative QFQ no inversion
+  const negBars = Array.from({ length: 25 }, (_, i) => ({
+    time: `2026-11-${String(i + 1).padStart(2, '0')}`,
+    label: `2026-11-${String(i + 1).padStart(2, '0')}`,
+    open: -10 - i * 0.2, high: -9.5 - i * 0.2, low: -10.5 - i * 0.2, close: -10 - i * 0.2, volume: 100, pctChg: 0,
+  }));
+  const boll = api.calcBOLL(negBars, 20, 2);
+  assert.ok(boll.lower[0].value < boll.mid[0].value);
+  assert.ok(boll.mid[0].value < boll.upper[0].value);
+
+  // Loss-making company with positive OCF must not claim 纸面富贵
+  const lossOkCash = api.buildFinancialOneLiner({
+    financials: [{ report_date: '2026-09-30', period: '2026三季报', revenue_yi: 200, revenue_yoy: -0.05, profit_yi: -8, profit_yoy: -1.5, roe: -0.08, gross_margin: 0.12, net_margin: -0.04, debt_ratio: 0.45, eps: -0.5, bps: 5, ocf_yi: 12 }],
+    annRoe: -0.1, ncoToProfit: -1.5, deductRatio: null, isFinancial: false, dangerCount: 1,
+  });
+  assert.doesNotMatch(lossOkCash.sentence, /纸面富贵/);
+  assert.equal(lossOkCash.tone, 'warn');
+
+  // HK non-calendar fiscal year (Alibaba 09988) ROE annualization
+  assert.equal(api.getFiscalAnnMult('2026-09-30', '', '09988'), 2);
+  assert.equal(api.getFiscalAnnMult('2026-03-31', '', '09988'), 1);
+
+  // ETF index matching: 恒生医药ETF must not match 中证医疗
+  const matched = api.matchIndexForEtf('513060', '恒生医药ETF', [
+    { dj: 'a', code: '399989', name: '中证医疗', group: 'sector', pe: 25, pb: 3, pe_pct: 0.2, pb_pct: 0.2, dividend_yield: 0, roe: 0, eva_type: 'low' },
+  ]);
+  assert.equal(matched, null);
+
+  // research.ts: safety sub-scores capped before mean & momentum abstains without trend
+  const microProfitHighDebt = api.evaluateFacts({ price: 10, roe: 0.1, rank: 0.2, sales: 0.1, debt: 0.85, cash: 10.0, fcf: 1, ma20: 9 });
+  assert.ok(microProfitHighDebt.safety <= 70);
+  const noTrend = api.reportFor({ price: 10, roe: 0.2, rank: 0.2, sales: 0.15, ma20: null }, 'momentum', 'stock');
+  assert.equal(noTrend.compositeScore, '—');
+
+  // research.ts RULE version bumped
+  assert.equal(api.RULE, 'evidence-1.2');
+
+  // storage.ts handles QuotaExceededError & corrupt proDrawings cleanly
+  const mem = new Map();
+  const prevLS = globalThis.localStorage;
+  try {
+    globalThis.localStorage = {
+      getItem: k => mem.get(k) ?? null,
+      setItem: () => { const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e; },
+      removeItem: k => mem.delete(k),
+    };
+    const res = api.saveUserState(api.loadUserState());
+    assert.equal(res.ok, false);
+    assert.equal(res.quotaExceeded, true);
+
+    mem.set('wealth_compass_state_v1', JSON.stringify({ proDrawings: { '1.600519': 'corrupt' }, readNewsIds: 'not-array' }));
+    const loaded = api.loadUserState();
+    assert.deepEqual(loaded.readNewsIds, []);
+    assert.deepEqual(loaded.proDrawings, {});
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
+
+  // smc.ts high-volatility OB must keep top >= bottom
+  const volBars = Array.from({ length: 40 }, (_, i) => {
+    const spike = i === 15 ? 40 : 1;
+    const base = 100 + Math.sin(i / 2) * 8;
+    return { time: i + 1, label: String(i + 1), open: base, high: base + spike, low: base - spike, close: base + (i % 2 === 0 ? 1 : -1), volume: 1000, pctChg: 0 };
+  });
+  const smc = api.computeSmc(volBars, { enabled: true, swingLength: 5, internalLength: 3, showSwingStructure: true, showInternalStructure: true, showSwingOB: true, showInternalOB: true, maxOBCount: 5, showFVG: true, showEQHL: true, showZones: true });
+  for (const ob of smc.orderBlocks) {
+    assert.ok(ob.top >= ob.bottom, `OB inverted: ${ob.top} < ${ob.bottom}`);
+  }
 });
