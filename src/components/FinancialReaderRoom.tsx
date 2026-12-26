@@ -71,6 +71,16 @@ const SOURCE_LABELS: Record<FinancialStatementBundle['source'], string> = {
   snapshot: '站内快照',
   live_eastmoney: '东财 F10 实时',
   live_hk: '港股 F10 实时',
+  fuyao_fallback: '同花顺扶摇备源快照',
+};
+
+const CROSS_CHECK_META: Record<
+  NonNullable<FinancialStatementBundle['crossCheck']>['status'],
+  { label: string; className: string }
+> = {
+  matched: { label: '同花顺扶摇核验一致', className: 'signal-tag tone-low' },
+  minor_diff: { label: '同花顺复核轻微差异', className: 'signal-tag tone-warn' },
+  mismatch: { label: '同花顺复核存在差异', className: 'signal-tag tone-high' },
 };
 
 function mapToneToSignalClass(tone: NarrationTone): string {
@@ -408,6 +418,25 @@ export function FinancialReaderRoom({
                     <span className="mono muted-sm"> · 披露 {bundle.latestNoticeDate}</span>
                   )}
                   <span className="mono muted-sm"> · {SOURCE_LABELS[bundle.source]}</span>
+                  {bundle.crossCheck && (() => {
+                    const cc = bundle.crossCheck;
+                    const meta = CROSS_CHECK_META[cc.status];
+                    const tip = cc.diffs.length
+                      ? `报告期 ${cc.reportDate} · ` +
+                        cc.diffs
+                          .map((d) => `${d.label}: 东财 ${d.emYi.toFixed(2)}亿 vs 扶摇 ${d.thsYi.toFixed(2)}亿 (${d.relDiffPct.toFixed(2)}%)`)
+                          .join('；')
+                      : `报告期 ${cc.reportDate} · 已完成同花顺扶摇交叉核验`;
+                    return (
+                      <span
+                        className={`plain-tag ${meta.className}`}
+                        style={{ marginLeft: 8, fontSize: 11 }}
+                        title={tip}
+                      >
+                        {meta.label}
+                      </span>
+                    );
+                  })()}
                 </>
               ) : (
                 '支持全市场任意 A 股实时拉取与港股核心独角兽，融合五套经典财报书方法论，点击任意指标可溯源公式与原始科目。'

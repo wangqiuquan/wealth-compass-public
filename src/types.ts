@@ -863,6 +863,23 @@ export interface EarningsPreviewItem {
   chgUpperPct: number | null;
 }
 
+export interface FinancialCrossCheckDiff {
+  metric: 'operateIncome' | 'parentNetProfit' | 'netCashOperate';
+  label: string;
+  emYi: number;
+  thsYi: number;
+  absDiffYi: number;
+  relDiffPct: number;
+}
+
+export interface FinancialCrossCheck {
+  source: 'fuyao';
+  reportDate: string;
+  checkedAt: string;
+  status: 'matched' | 'minor_diff' | 'mismatch';
+  diffs: FinancialCrossCheckDiff[];
+}
+
 export interface FinancialStatementBundle {
   code: string;
   secucode: string;                 // e.g. '600519.SH' or '00700.HK'
@@ -871,7 +888,7 @@ export interface FinancialStatementBundle {
   currency: 'CNY' | 'HKD';
   orgType: OrgAccountingType;
   orgTypeLabel: string;             // '通用' | '银行' | '保险' | '证券'
-  source: 'snapshot' | 'live_eastmoney' | 'live_hk';
+  source: 'snapshot' | 'live_eastmoney' | 'live_hk' | 'fuyao_fallback';
   fetchedAt: string;
   latestReportDate: string;
   latestNoticeDate: string | null;
@@ -888,4 +905,5 @@ export interface FinancialStatementBundle {
   /** Main indicator summary rows (for ROE/gross/net margin/debt ratio fallback or HK) */
   previews: EarningsPreviewItem[];
   warnings: string[];
+  crossCheck?: FinancialCrossCheck;
 }

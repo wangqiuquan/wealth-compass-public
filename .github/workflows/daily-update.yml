@@ -152,6 +152,8 @@ jobs:
         id: financials
         continue-on-error: true
         if: steps.freshness.outputs.need_fin == 'true'
+        env:
+          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
         run: python scripts/update_financials.py
 
       - name: Commit updated snapshots if changed

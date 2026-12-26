@@ -933,7 +933,9 @@ async function fetchSnapshotIfExists(code: string, signal?: AbortSignal): Promis
     if (!data || !data.code || !Array.isArray(data.recentIncome) || data.recentIncome.length === 0) {
       return null;
     }
-    return { ...(data as FinancialStatementBundle), source: 'snapshot' };
+    const parsed = data as FinancialStatementBundle;
+    const preservedSource = parsed.source === 'fuyao_fallback' ? 'fuyao_fallback' : 'snapshot';
+    return { ...parsed, source: preservedSource };
   } catch {
     return null;
   } finally {

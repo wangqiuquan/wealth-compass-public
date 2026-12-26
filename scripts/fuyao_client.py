@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 import httpx
@@ -100,6 +100,29 @@ def to_int_or_none(value: Any) -> int | None:
     if f is None:
         return None
     return int(round(f))
+
+
+def _normalize_batch_thscodes(thscodes: Sequence[str]) -> str:
+    """Validate and serialize 1..10 Fuyao thscodes for batch endpoints."""
+    if isinstance(thscodes, (str, bytes)):
+        raise ValueError("thscodes must be a sequence of codes, not a raw string")
+    raw = [str(code).strip().upper() for code in thscodes]
+    if not raw:
+        raise ValueError("thscodes must contain at least 1 code")
+    # Fuyao counts max 10 items BEFORE deduplication.
+    if len(raw) > 10:
+        raise ValueError(f"Fuyao batch endpoints accept at most 10 thscodes, got {len(raw)}")
+    if any(not code for code in raw):
+        raise ValueError("thscodes must not contain empty entries")
+    return ",".join(raw)
+
+
+def _validate_financials_batch_params(period: str, limit: int) -> dict[str, Any]:
+    if period not in {"annual", "quarterly"}:
+        raise ValueError(f"period must be 'annual' or 'quarterly', got {period!r}")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 20):
+        raise ValueError(f"limit must be an integer in [1, 20], got {limit!r}")
+    return {"period": period, "limit": limit}
 
 
 class FuyaoClient:
@@ -302,3 +325,38 @@ class FuyaoClient:
 
     def fund_holders_detail(self, thscode: str) -> Any:
         return self.get_json("/api/fund/holders/detail", {"thscode": thscode})
+
+    # ---- A-share batch financial statements (max 10 thscodes/call) ----
+
+    def income_statements_batch(
+        self,
+        thscodes: Sequence[str],
+        *,
+        period: str = "quarterly",
+        limit: int = 4,
+    ) -> Any:
+        params = _validate_financials_batch_params(period, limit)
+        params["thscodes"] = _normalize_batch_thscodes(thscodes)
+        return self.get_json("/api/a-share/financials/income-statements-batch", params)
+
+    def balance_sheets_batch(
+        self,
+        thscodes: Sequence[str],
+        *,
+        period: str = "quarterly",
+        limit: int = 4,
+    ) -> Any:
+        params = _validate_financials_batch_params(period, limit)
+        params["thscodes"] = _normalize_batch_thscodes(thscodes)
+        return self.get_json("/api/a-share/financials/balance-sheets-batch", params)
+
+    def cash_flow_statements_batch(
+        self,
+        thscodes: Sequence[str],
+        *,
+        period: str = "quarterly",
+        limit: int = 4,
+    ) -> Any:
+        params = _validate_financials_batch_params(period, limit)
+        params["thscodes"] = _normalize_batch_thscodes(thscodes)
+        return self.get_json("/api/a-share/financials/cash-flow-statements-batch", params)

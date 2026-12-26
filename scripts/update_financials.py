@@ -26,6 +26,17 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from fuyao_client import (  # noqa: E402
+    FuyaoApiError,
+    FuyaoClient,
+    FuyaoDailyLimitError,
+    FuyaoMissingKeyError,
+    to_float_or_none,
+)
+
+CST_TZ = timezone(timedelta(hours=8))
+FUYAO_BATCH_SIZE = 10
+
 REPO_ROOT = SCRIPT_DIR.parent
 OUT_DIR = REPO_ROOT / "public" / "data" / "financials"
 INDEX_PATH = OUT_DIR / "index.json"
@@ -877,6 +888,385 @@ def fetch_ashare_bundle(
     }
 
 
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _chunks(items: list[Any], size: int = FUYAO_BATCH_SIZE) -> list[list[Any]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def _ms_to_cst_date(ms: Any) -> str:
+    n = to_float_or_none(ms)
+    if n is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(n / 1000.0, tz=CST_TZ).strftime("%Y-%m-%d")
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def _fuyao_yi(v: Any) -> float | None:
+    n = to_float_or_none(v)
+    return round(n / 1e8, 4) if n is not None else None
+
+
+def _fuyao_abs_yi(v: Any) -> float | None:
+    n = to_float_or_none(v)
+    return round(abs(n) / 1e8, 4) if n is not None else None
+
+
+def _fuyao_period_name(rd: str, fiscal_period: Any, period_kind: str) -> str:
+    year = rd[:4] if len(rd) >= 4 else ""
+    fp = _str(fiscal_period).upper()
+    if period_kind == "annual" or fp in {"FY", "Q4"}:
+        return f"{year}年报" if year else "年报"
+    if fp == "Q1" or rd.endswith("-03-31"):
+        return f"{year}一季报" if year else "一季报"
+    if fp == "Q2" or rd.endswith("-06-30"):
+        return f"{year}中报" if year else "中报"
+    if fp == "Q3" or rd.endswith("-09-30"):
+        return f"{year}三季报" if year else "三季报"
+    if rd.endswith("-12-31"):
+        return f"{year}年报" if year else "年报"
+    return f"{year}财报" if year else "财报"
+
+
+def _fuyao_report_type(fiscal_period: Any, period_kind: str, rd: str) -> str:
+    fp = _str(fiscal_period).upper()
+    if period_kind == "annual" or fp in {"FY", "Q4"} or rd.endswith("-12-31"):
+        return "年报"
+    if fp == "Q1" or rd.endswith("-03-31"):
+        return "一季报"
+    if fp == "Q2" or rd.endswith("-06-30"):
+        return "中报"
+    if fp == "Q3" or rd.endswith("-09-30"):
+        return "三季报"
+    return ""
+
+
+def _extract_batch_groups(payload: Any) -> dict[str, list[dict[str, Any]]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    if not isinstance(payload, dict):
+        return groups
+    entries = payload.get("item")
+    if not isinstance(entries, list):
+        return groups
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        thscode = _str(entry.get("thscode")).upper()
+        rows = entry.get("item")
+        if thscode:
+            groups[thscode] = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return groups
+
+
+def _map_fuyao_income(row: dict[str, Any], period_kind: str) -> dict[str, Any]:
+    rd = _ms_to_cst_date(row.get("period_end_ms"))
+    fp = row.get("fiscal_period")
+    rt = _fuyao_report_type(fp, period_kind, rd)
+    is_annual = rt == "年报" or period_kind == "annual" or rd.endswith("-12-31")
+    op_inc = _fuyao_yi(row.get("operating_income"))
+    eps_raw = to_float_or_none(row.get("basic_eps"))
+    return {
+        "reportDate": rd,
+        "periodName": _fuyao_period_name(rd, fp, period_kind),
+        "reportType": rt,
+        "noticeDate": _ms_to_cst_date(row.get("report_date_ms")) or None,
+        "isAnnual": is_annual,
+        "totalOperateIncome": op_inc,
+        "operateIncome": op_inc,
+        "totalOperateCost": _fuyao_yi(row.get("operating_expenses")),
+        "operateCost": _fuyao_yi(row.get("operating_costs")),
+        "operateTaxAdd": None,
+        "saleExpense": _fuyao_yi(row.get("sales_fee")),
+        "manageExpense": _fuyao_yi(row.get("manage_fee")),
+        "researchExpense": _fuyao_yi(row.get("research_and_development_expenses")),
+        "financeExpense": None,
+        "feInterestExpense": _fuyao_yi(row.get("interest_expenses")),
+        "feInterestIncome": None,
+        "otherIncome": None,
+        "investIncome": None,
+        "investJointIncome": None,
+        "fairvalueChangeIncome": None,
+        "creditImpairmentIncome": None,
+        "assetImpairmentIncome": None,
+        "assetDisposalIncome": None,
+        "operateProfit": _fuyao_yi(row.get("operating_profit")),
+        "nonbusinessIncome": None,
+        "nonbusinessExpense": None,
+        "totalProfit": _fuyao_yi(row.get("profit_total")),
+        "incomeTax": _fuyao_yi(row.get("income_tax_expense")),
+        "netProfit": _fuyao_yi(row.get("net_profit")),
+        "parentNetProfit": _fuyao_yi(row.get("parent_holder_net_profit")),
+        "minorityInterest": None,
+        "deductParentNetProfit": None,
+        # basic_eps is 元/股 — never divide by 1e8.
+        "basicEps": round(eps_raw, 4) if eps_raw is not None else None,
+    }
+
+
+def _map_fuyao_balance(row: dict[str, Any], period_kind: str) -> dict[str, Any]:
+    rd = _ms_to_cst_date(row.get("period_end_ms"))
+    fp = row.get("fiscal_period")
+    rt = _fuyao_report_type(fp, period_kind, rd)
+    is_annual = rt == "年报" or period_kind == "annual" or rd.endswith("-12-31")
+    return {
+        "reportDate": rd,
+        "periodName": _fuyao_period_name(rd, fp, period_kind),
+        "reportType": rt,
+        "noticeDate": _ms_to_cst_date(row.get("report_date_ms")) or None,
+        "isAnnual": is_annual,
+        "monetaryFunds": _fuyao_yi(row.get("cash")),
+        "tradeFinAsset": None,
+        "lendFund": None,
+        "noteAccountsRece": None,
+        "accountsRece": _fuyao_yi(row.get("accounts_receivable")),
+        "noteRece": None,
+        "financeRece": None,
+        "prepayment": None,
+        "totalOtherRece": None,
+        "inventory": None,
+        "contractAsset": None,
+        "otherCurrentAsset": None,
+        "totalCurrentAssets": _fuyao_yi(row.get("total_current_assets")),
+        "longEquityInvest": None,
+        "otherEquityInvest": None,
+        "otherNoncurrentFinAsset": None,
+        "investRealestate": None,
+        "fixedAsset": None,
+        "cip": None,
+        "useRightAsset": None,
+        "intangibleAsset": None,
+        "developExpense": None,
+        "goodwill": None,
+        "longPrepaidExpense": None,
+        "deferTaxAsset": None,
+        "otherNoncurrentAsset": None,
+        "totalNoncurrentAssets": _fuyao_yi(row.get("non_current_nets_total")),
+        "totalAssets": _fuyao_yi(row.get("assets_total")),
+        "shortLoan": None,
+        "noteAccountsPayable": None,
+        "accountsPayable": None,
+        "notePayable": None,
+        "contractLiab": None,
+        "advanceReceivables": None,
+        "staffSalaryPayable": None,
+        "taxPayable": None,
+        "totalOtherPayable": None,
+        "noncurrentLiab1Year": None,
+        "otherCurrentLiab": None,
+        "totalCurrentLiab": None,
+        "longLoan": None,
+        "bondPayable": None,
+        "leaseLiab": None,
+        "longPayable": None,
+        "predictLiab": None,
+        "deferIncome": None,
+        "deferTaxLiab": None,
+        "totalNoncurrentLiab": None,
+        "totalLiabilities": None,
+        "shareCapital": None,
+        "capitalReserve": None,
+        "treasuryShares": None,
+        "surplusReserve": None,
+        "unassignProfit": None,
+        "totalParentEquity": None,
+        "minorityEquity": None,
+        "totalEquity": _fuyao_yi(row.get("holder_equity_total")),
+    }
+
+
+def _map_fuyao_cashflow(row: dict[str, Any], period_kind: str) -> dict[str, Any]:
+    rd = _ms_to_cst_date(row.get("period_end_ms"))
+    fp = row.get("fiscal_period")
+    rt = _fuyao_report_type(fp, period_kind, rd)
+    is_annual = rt == "年报" or period_kind == "annual" or rd.endswith("-12-31")
+    return {
+        "reportDate": rd,
+        "periodName": _fuyao_period_name(rd, fp, period_kind),
+        "reportType": rt,
+        "noticeDate": _ms_to_cst_date(row.get("report_date_ms")) or None,
+        "isAnnual": is_annual,
+        "salesServices": None,
+        "receiveTaxRefund": None,
+        "receiveOtherOperate": None,
+        "totalOperateInflow": None,
+        "buyServices": None,
+        "payStaffCash": None,
+        "payAllTax": None,
+        "payOtherOperate": None,
+        "totalOperateOutflow": None,
+        "netCashOperate": _fuyao_yi(row.get("act_cash_flow_net")),
+        "withdrawInvest": None,
+        "receiveInvestIncome": None,
+        "disposalLongAsset": None,
+        "totalInvestInflow": None,
+        "constructLongAsset": _fuyao_abs_yi(row.get("pay_fixed_assets_etc_cash")),
+        "investPayCash": None,
+        "obtainSubsidiaryOther": None,
+        "totalInvestOutflow": None,
+        "netCashInvest": _fuyao_yi(row.get("invest_cash_flow_net")),
+        "acceptInvestCash": None,
+        "receiveLoanCash": None,
+        "issueBond": None,
+        "totalFinanceInflow": None,
+        "payDebtCash": None,
+        "assignDividendProfit": _fuyao_abs_yi(row.get("pay_dividends_profits_interest_cash")),
+        "payOtherFinance": None,
+        "totalFinanceOutflow": None,
+        "netCashFinance": _fuyao_yi(row.get("financing_cash_flow_net")),
+        "rateChangeEffect": None,
+        "cceAdd": _fuyao_yi(row.get("cash_equivalents_net_addition")),
+        "beginCce": None,
+        "endCce": None,
+        "faIrDepr": None,
+        "iaAmortize": None,
+        "lpeAmortize": None,
+    }
+
+
+def _build_fuyao_fallback_bundle(
+    spec: dict[str, str],
+    inc_q: list[dict[str, Any]],
+    inc_a: list[dict[str, Any]],
+    bal_q: list[dict[str, Any]],
+    bal_a: list[dict[str, Any]],
+    cf_q: list[dict[str, Any]],
+    cf_a: list[dict[str, Any]],
+    now_iso: str,
+) -> dict[str, Any] | None:
+    recent_inc = _dedupe_desc([_map_fuyao_income(r, "quarterly") for r in inc_q], 4)
+    ann_inc = _dedupe_desc([_map_fuyao_income(r, "annual") for r in inc_a], 5)
+    recent_bal = _dedupe_desc([_map_fuyao_balance(r, "quarterly") for r in bal_q], 4)
+    ann_bal = _dedupe_desc([_map_fuyao_balance(r, "annual") for r in bal_a], 5)
+    recent_cf = _dedupe_desc([_map_fuyao_cashflow(r, "quarterly") for r in cf_q], 4)
+    ann_cf = _dedupe_desc([_map_fuyao_cashflow(r, "annual") for r in cf_a], 5)
+    if not recent_inc and not ann_inc:
+        return None
+    top_inc = recent_inc[0] if recent_inc else ann_inc[0]
+    return {
+        "code": spec["code"],
+        "secucode": f"{spec['code']}.{spec['exch']}",
+        "exch": spec["exch"],
+        "name": spec["name"],
+        "currency": "CNY",
+        "orgType": "general",
+        "orgTypeLabel": "通用",
+        "source": "fuyao_fallback",
+        "fetchedAt": now_iso,
+        "latestReportDate": top_inc["reportDate"],
+        "latestNoticeDate": top_inc.get("noticeDate"),
+        "recentIncome": recent_inc,
+        "recentBalance": recent_bal,
+        "recentCashflow": recent_cf,
+        "annualIncome": ann_inc,
+        "annualBalance": ann_bal,
+        "annualCashflow": ann_cf,
+        "bankMetrics": [],
+        "previews": [],
+        "warnings": [
+            "东财主源本次暂不可用，已由同花顺扶摇批量接口备源生成；细分科目与行业监管指标可能缺失，已保留为空值。"
+        ],
+    }
+
+
+def _compute_cross_check(
+    em_bundle: dict[str, Any],
+    fuyao_inc_rows: list[dict[str, Any]],
+    fuyao_cf_rows: list[dict[str, Any]],
+    checked_at: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    recent_inc = em_bundle.get("recentIncome") or []
+    recent_cf = em_bundle.get("recentCashflow") or []
+    if not recent_inc:
+        return None, None
+    em_inc = recent_inc[0]
+    target_rd = em_inc.get("reportDate", "")
+    if not target_rd:
+        return None, None
+
+    ths_inc = next((r for r in fuyao_inc_rows if _ms_to_cst_date(r.get("period_end_ms")) == target_rd), None)
+    ths_cf = next((r for r in fuyao_cf_rows if _ms_to_cst_date(r.get("period_end_ms")) == target_rd), None)
+    em_cf = next((r for r in recent_cf if r.get("reportDate") == target_rd), None)
+
+    comparisons: list[tuple[str, str, float | None, float | None]] = []
+    if ths_inc is not None:
+        comparisons.append((
+            "operateIncome",
+            "营业收入",
+            to_float_or_none(em_inc.get("operateIncome")),
+            _fuyao_yi(ths_inc.get("operating_income")),
+        ))
+        comparisons.append((
+            "parentNetProfit",
+            "归母净利润",
+            to_float_or_none(em_inc.get("parentNetProfit")),
+            _fuyao_yi(ths_inc.get("parent_holder_net_profit")),
+        ))
+    if ths_cf is not None and em_cf is not None:
+        comparisons.append((
+            "netCashOperate",
+            "经营现金流净额",
+            to_float_or_none(em_cf.get("netCashOperate")),
+            _fuyao_yi(ths_cf.get("act_cash_flow_net")),
+        ))
+
+    diffs: list[dict[str, Any]] = []
+    max_rel = 0.0
+    all_matched = True
+    for metric, label, em_val, ths_val in comparisons:
+        if em_val is None or ths_val is None:
+            continue
+        abs_diff = abs(em_val - ths_val)
+        denom = max(abs(em_val), abs(ths_val), 1.0)
+        rel = abs_diff / denom
+        if not (rel <= 0.01 or abs_diff <= 0.05):
+            all_matched = False
+        if rel > max_rel:
+            max_rel = rel
+        diffs.append({
+            "metric": metric,
+            "label": label,
+            "emYi": round(em_val, 4),
+            "thsYi": round(ths_val, 4),
+            "absDiffYi": round(abs_diff, 4),
+            "relDiffPct": round(rel * 100.0, 2),
+        })
+
+    if not diffs:
+        return None, None
+
+    if all_matched:
+        status = "matched"
+        warning: str | None = None
+    elif max_rel <= 0.05:
+        status = "minor_diff"
+        warning = None
+    else:
+        status = "mismatch"
+        detail = "；".join(
+            f"{d['label']} 东财{d['emYi']:.2f}亿 vs 扶摇{d['thsYi']:.2f}亿({d['relDiffPct']:.2f}%)"
+            for d in diffs
+            if d["relDiffPct"] > 1.0 and d["absDiffYi"] > 0.05
+        )
+        warning = f"同花顺扶摇交叉核验提示差异（{target_rd}）：{detail}，请以交易所正式公告为准。"
+
+    return (
+        {
+            "source": "fuyao",
+            "reportDate": target_rd,
+            "checkedAt": checked_at,
+            "status": status,
+            "diffs": diffs,
+        },
+        warning,
+    )
+
+
 def _is_fresh(entry: dict[str, Any] | None, now: datetime) -> bool:
     if not entry:
         return False
@@ -897,6 +1287,11 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0, help="Only process first N companies (0 = all).")
     parser.add_argument("--codes", type=str, default="", help="Comma-separated codes to update.")
     parser.add_argument("--force", action="store_true", help="Ignore freshness cache and refetch.")
+    parser.add_argument(
+        "--no-fuyao-crosscheck",
+        action="store_true",
+        help="Skip Tonghuashun Fuyao incremental cross-check for newly updated A-share bundles.",
+    )
     args = parser.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -922,6 +1317,11 @@ def main() -> int:
     updated = 0
     skipped = 0
     failed = 0
+    failed_ashares: list[dict[str, str]] = []
+    updated_em_bundles: dict[str, tuple[dict[str, Any], Path]] = {}
+    fuyao_requests = 0
+    fuyao_fallback_count = 0
+    fuyao_crosschecked_count = 0
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
@@ -966,10 +1366,7 @@ def main() -> int:
                         continue
                     bundle = fetch_ashare_bundle(client, code, exch, name, main_rows, now_iso)
 
-                tmp = out_file.with_suffix(".json.tmp")
-                tmp.write_text(json.dumps(bundle, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-                tmp.replace(out_file)
-
+                _write_json_atomic(out_file, bundle)
                 items_out[code] = {
                     "code": code,
                     "exch": exch,
@@ -979,12 +1376,101 @@ def main() -> int:
                     "latest_notice_date": bundle["latestNoticeDate"],
                     "fetched_at": now_iso,
                 }
+                if exch in {"SH", "SZ"}:
+                    updated_em_bundles[f"{code}.{exch}"] = (bundle, out_file)
                 updated += 1
                 print(f"[OK] {code}.{exch} {bundle['name']} ({bundle['orgTypeLabel']}) latest={bundle['latestReportDate']}")
                 time.sleep(REQUEST_DELAY_SEC)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
+                if exch in {"SH", "SZ"}:
+                    failed_ashares.append(spec)
                 print(f"[WARN] {code}.{exch} {name}: {exc}", file=sys.stderr)
+
+    # Zero-waste Fuyao integration: only construct client when fallback or incremental cross-check is actually needed.
+    need_crosscheck = bool(updated_em_bundles) and not args.no_fuyao_crosscheck
+    if failed_ashares or need_crosscheck:
+        try:
+            with FuyaoClient() as fuyao:
+                # 1) Automatic fallback for A-shares that failed EastMoney
+                for chunk in _chunks(failed_ashares, FUYAO_BATCH_SIZE):
+                    thscodes = [f"{s['code']}.{s['exch']}" for s in chunk]
+                    try:
+                        inc_q_map = _extract_batch_groups(fuyao.income_statements_batch(thscodes, period="quarterly", limit=4))
+                        inc_a_map = _extract_batch_groups(fuyao.income_statements_batch(thscodes, period="annual", limit=5))
+                        bal_q_map = _extract_batch_groups(fuyao.balance_sheets_batch(thscodes, period="quarterly", limit=4))
+                        bal_a_map = _extract_batch_groups(fuyao.balance_sheets_batch(thscodes, period="annual", limit=5))
+                        cf_q_map = _extract_batch_groups(fuyao.cash_flow_statements_batch(thscodes, period="quarterly", limit=4))
+                        cf_a_map = _extract_batch_groups(fuyao.cash_flow_statements_batch(thscodes, period="annual", limit=5))
+                    except FuyaoDailyLimitError as exc:
+                        print(f"[WARN] Fuyao fallback stopped on daily_limited: {exc}", file=sys.stderr)
+                        break
+                    except FuyaoApiError as exc:
+                        print(f"[WARN] Fuyao fallback batch failed ({','.join(thscodes)}): {exc}", file=sys.stderr)
+                        continue
+
+                    for spec in chunk:
+                        tc = f"{spec['code']}.{spec['exch']}"
+                        bundle = _build_fuyao_fallback_bundle(
+                            spec,
+                            inc_q_map.get(tc, []),
+                            inc_a_map.get(tc, []),
+                            bal_q_map.get(tc, []),
+                            bal_a_map.get(tc, []),
+                            cf_q_map.get(tc, []),
+                            cf_a_map.get(tc, []),
+                            now_iso,
+                        )
+                        if not bundle:
+                            continue
+                        _write_json_atomic(OUT_DIR / f"{spec['code']}.json", bundle)
+                        items_out[spec["code"]] = {
+                            "code": spec["code"],
+                            "exch": spec["exch"],
+                            "name": bundle["name"],
+                            "org_type": bundle["orgType"],
+                            "latest_report_date": bundle["latestReportDate"],
+                            "latest_notice_date": bundle["latestNoticeDate"],
+                            "fetched_at": now_iso,
+                        }
+                        fuyao_fallback_count += 1
+                        updated += 1
+                        failed = max(0, failed - 1)
+                        print(f"[FALLBACK] {tc} {bundle['name']} latest={bundle['latestReportDate']} (fuyao)")
+
+                # 2) Zero-waste incremental cross-check ONLY for A-share bundles newly updated this run
+                if need_crosscheck and not fuyao.daily_limited:
+                    for chunk_codes in _chunks(list(updated_em_bundles.keys()), FUYAO_BATCH_SIZE):
+                        try:
+                            inc_map = _extract_batch_groups(fuyao.income_statements_batch(chunk_codes, period="quarterly", limit=1))
+                            cf_map = _extract_batch_groups(fuyao.cash_flow_statements_batch(chunk_codes, period="quarterly", limit=1))
+                        except FuyaoDailyLimitError as exc:
+                            print(f"[WARN] Fuyao cross-check stopped on daily_limited: {exc}", file=sys.stderr)
+                            break
+                        except FuyaoApiError as exc:
+                            print(f"[WARN] Fuyao cross-check batch failed ({','.join(chunk_codes)}): {exc}", file=sys.stderr)
+                            continue
+
+                        for tc in chunk_codes:
+                            bundle, out_file = updated_em_bundles[tc]
+                            cc, warn = _compute_cross_check(
+                                bundle,
+                                inc_map.get(tc, []),
+                                cf_map.get(tc, []),
+                                now_iso,
+                            )
+                            if not cc:
+                                continue
+                            bundle["crossCheck"] = cc
+                            if warn and warn not in bundle["warnings"]:
+                                bundle["warnings"].append(warn)
+                            _write_json_atomic(out_file, bundle)
+                            fuyao_crosschecked_count += 1
+                            print(f"[XCHECK] {tc} {bundle['name']} status={cc['status']} rd={cc['reportDate']}")
+
+                fuyao_requests = fuyao.request_count
+        except FuyaoMissingKeyError:
+            print("[INFO] HITHINK_FINANCE_API_KEY not configured; skipped Fuyao fallback/cross-check.")
 
     index_payload = {
         "meta": {
@@ -994,15 +1480,20 @@ def main() -> int:
             "updated_this_run": updated,
             "skipped_this_run": skipped,
             "failed_this_run": failed,
-            "source": "eastmoney_datacenter_f10",
+            "fuyao_requests": fuyao_requests,
+            "fuyao_fallback_count": fuyao_fallback_count,
+            "fuyao_crosschecked_count": fuyao_crosschecked_count,
+            "source": "eastmoney_datacenter_f10+fuyao_batch" if fuyao_fallback_count > 0 else "eastmoney_datacenter_f10",
             "version": "financials-v1",
         },
         "items": items_out,
     }
-    tmp_idx = INDEX_PATH.with_suffix(".json.tmp")
-    tmp_idx.write_text(json.dumps(index_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    tmp_idx.replace(INDEX_PATH)
-    print(f"[DONE] financials updated={updated} skipped={skipped} failed={failed} cached={len(items_out)}")
+    _write_json_atomic(INDEX_PATH, index_payload)
+    print(
+        f"[DONE] financials updated={updated} skipped={skipped} failed={failed} "
+        f"cached={len(items_out)} fuyao_req={fuyao_requests} "
+        f"fallback={fuyao_fallback_count} crosschecked={fuyao_crosschecked_count}"
+    )
     return 0 if (updated + skipped) > 0 or len(pool) == 0 else 1
 
 

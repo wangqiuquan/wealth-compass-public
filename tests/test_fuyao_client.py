@@ -425,5 +425,206 @@ class TestEtfProfilesHardening(unittest.TestCase):
             self.assertEqual(rc2, 0)
 
 
+class TestFuyaoBatchFinancials(unittest.TestCase):
+    def test_batch_methods_validate_and_parse(self) -> None:
+        seen: list[tuple[str, dict[str, str]]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.path, dict(request.url.params)))
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "message": "ok",
+                    "data": {
+                        "item": [
+                            {
+                                "thscode": "600519.SH",
+                                "timestamp": 1761840000000,
+                                "item": [{"operating_income": 120000000000.0}],
+                            }
+                        ]
+                    },
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as hc:
+            client = FuyaoClient(api_key="test-key", client=hc, min_interval_sec=0.0)
+            with self.assertRaises(ValueError):
+                client.income_statements_batch([f"60000{i}.SH" for i in range(11)])
+            with self.assertRaises(ValueError):
+                client.balance_sheets_batch(["600519.SH"], period="monthly")
+            with self.assertRaises(ValueError):
+                client.cash_flow_statements_batch(["600519.SH"], limit=21)
+            with self.assertRaises(ValueError):
+                client.income_statements_batch("600519.SH")  # type: ignore[arg-type]
+
+            inc = client.income_statements_batch(["600519.sh", "000333.sz"], period="quarterly", limit=4)
+            bal = client.balance_sheets_batch(["600519.SH"], period="annual", limit=5)
+            cf = client.cash_flow_statements_batch(["600519.SH"], period="quarterly", limit=1)
+
+        self.assertEqual(inc["item"][0]["thscode"], "600519.SH")
+        self.assertIn("item", bal)
+        self.assertIn("item", cf)
+        self.assertEqual(seen[0][0], "/api/a-share/financials/income-statements-batch")
+        self.assertEqual(seen[0][1]["thscodes"], "600519.SH,000333.SZ")
+        self.assertEqual(seen[0][1]["period"], "quarterly")
+        self.assertEqual(seen[0][1]["limit"], "4")
+        self.assertEqual(seen[1][0], "/api/a-share/financials/balance-sheets-batch")
+        self.assertEqual(seen[1][1]["period"], "annual")
+        self.assertEqual(seen[1][1]["limit"], "5")
+        self.assertEqual(seen[2][0], "/api/a-share/financials/cash-flow-statements-batch")
+        self.assertEqual(seen[2][1]["limit"], "1")
+
+    def test_update_financials_fallback_mapping_and_cross_check(self) -> None:
+        from datetime import datetime, timezone
+        import update_financials as uf
+
+        # 2026-09-29 16:00:00Z == 2026-09-30 00:00:00+08:00
+        sep_ms = int(datetime(2026, 9, 29, 16, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        fy_ms = int(datetime(2025, 12, 30, 16, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        inc_q = [
+            {
+                "fiscal_period": "Q3",
+                "period_end_ms": sep_ms,
+                "report_date_ms": sep_ms + 20 * 86400 * 1000,
+                "operating_income": 120_000_000_000.0,
+                "operating_costs": 10_000_000_000.0,
+                "research_and_development_expenses": None,
+                "parent_holder_net_profit": 60_000_000_000.0,
+                "basic_eps": 47.82,
+            }
+        ]
+        inc_a = [
+            {
+                "fiscal_period": "FY",
+                "period_end_ms": fy_ms,
+                "operating_income": 150_000_000_000.0,
+                "parent_holder_net_profit": 75_000_000_000.0,
+                "basic_eps": 60.0,
+            }
+        ]
+        bal_q = [{"fiscal_period": "Q3", "period_end_ms": sep_ms, "cash": 50_000_000_000.0, "assets_total": 280_000_000_000.0, "holder_equity_total": 220_000_000_000.0}]
+        cf_q = [{"fiscal_period": "Q3", "period_end_ms": sep_ms, "act_cash_flow_net": 55_000_000_000.0, "pay_fixed_assets_etc_cash": -2_000_000_000.0}]
+
+        bundle = uf._build_fuyao_fallback_bundle(
+            {"code": "600519", "exch": "SH", "name": "贵州茅台"},
+            inc_q,
+            inc_a,
+            bal_q,
+            [],
+            cf_q,
+            [],
+            "2026-12-26T12:00:00+00:00",
+        )
+        self.assertIsNotNone(bundle)
+        assert bundle is not None
+        self.assertEqual(bundle["source"], "fuyao_fallback")
+        self.assertEqual(bundle["latestReportDate"], "2026-09-30")
+        self.assertEqual(bundle["recentIncome"][0]["operateIncome"], 1200.0)
+        self.assertIsNone(bundle["recentIncome"][0]["researchExpense"])
+        self.assertEqual(bundle["recentIncome"][0]["basicEps"], 47.82)
+        self.assertEqual(bundle["recentBalance"][0]["monetaryFunds"], 500.0)
+        self.assertEqual(bundle["recentCashflow"][0]["constructLongAsset"], 20.0)
+        self.assertEqual(bundle["annualIncome"][0]["reportDate"], "2025-12-31")
+
+        # Matched cross-check
+        cc_ok, warn_ok = uf._compute_cross_check(bundle, inc_q, cf_q, "2026-12-26T12:00:00+00:00")
+        self.assertIsNotNone(cc_ok)
+        assert cc_ok is not None
+        self.assertEqual(cc_ok["status"], "matched")
+        self.assertIsNone(warn_ok)
+
+        # Mismatch cross-check appends warning
+        bad_inc = [dict(inc_q[0], operating_income=100_000_000_000.0)]
+        cc_bad, warn_bad = uf._compute_cross_check(bundle, bad_inc, cf_q, "2026-12-26T12:00:00+00:00")
+        self.assertIsNotNone(cc_bad)
+        assert cc_bad is not None
+        self.assertEqual(cc_bad["status"], "mismatch")
+        self.assertIsNotNone(warn_bad)
+        self.assertIn("交叉核验提示差异", warn_bad or "")
+
+    def test_update_financials_main_fallback_and_graceful_skip(self) -> None:
+        import json
+        import tempfile
+        from datetime import datetime, timezone
+        from pathlib import Path
+        import update_financials as uf
+
+        sep_ms = int(datetime(2026, 9, 29, 16, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            idx_path = out_dir / "index.json"
+
+            class FakeFuyao:
+                daily_limited = False
+                request_count = 0
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    return None
+
+                def income_statements_batch(self, thscodes, *, period="quarterly", limit=4):
+                    self.request_count += 1
+                    return {"item": [{"thscode": thscodes[0], "timestamp": sep_ms, "item": [{"fiscal_period": "Q3", "period_end_ms": sep_ms, "operating_income": 10e8, "parent_holder_net_profit": 2e8}]}]}
+
+                def balance_sheets_batch(self, thscodes, *, period="quarterly", limit=4):
+                    self.request_count += 1
+                    return {"item": [{"thscode": thscodes[0], "timestamp": sep_ms, "item": []}]}
+
+                def cash_flow_statements_batch(self, thscodes, *, period="quarterly", limit=4):
+                    self.request_count += 1
+                    return {"item": [{"thscode": thscodes[0], "timestamp": sep_ms, "item": [{"fiscal_period": "Q3", "period_end_ms": sep_ms, "act_cash_flow_net": 3e8}]}]}
+
+            def boom(*_args, **_kwargs):
+                raise RuntimeError("eastmoney timeout")
+
+            pool = [{"code": "600519", "exch": "SH", "name": "贵州茅台"}]
+            with mock.patch.object(uf, "OUT_DIR", out_dir), \
+                 mock.patch.object(uf, "INDEX_PATH", idx_path), \
+                 mock.patch.object(uf, "load_company_pool", return_value=pool), \
+                 mock.patch.object(uf, "_fetch_rows", side_effect=boom), \
+                 mock.patch.object(uf, "FuyaoClient", FakeFuyao), \
+                 mock.patch.object(sys, "argv", ["update_financials.py", "--force"]):
+                rc = uf.main()
+            self.assertEqual(rc, 0)
+            saved = json.loads((out_dir / "600519.json").read_text(encoding="utf-8"))
+            idx = json.loads(idx_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["source"], "fuyao_fallback")
+            self.assertEqual(idx["meta"]["fuyao_fallback_count"], 1)
+            self.assertEqual(idx["meta"]["failed_this_run"], 0)
+            self.assertEqual(idx["meta"]["fuyao_requests"], 6)
+
+            # Missing key skips gracefully without crashing
+            def missing_key():
+                raise FuyaoMissingKeyError("missing")
+
+            with mock.patch.object(uf, "OUT_DIR", out_dir), \
+                 mock.patch.object(uf, "INDEX_PATH", idx_path), \
+                 mock.patch.object(uf, "load_company_pool", return_value=pool), \
+                 mock.patch.object(uf, "_fetch_rows", side_effect=boom), \
+                 mock.patch.object(uf, "FuyaoClient", missing_key), \
+                 mock.patch.object(sys, "argv", ["update_financials.py", "--force"]):
+                rc2 = uf.main()
+            self.assertEqual(rc2, 1)  # 0 updated + 0 skipped because EM failed and key missing
+
+            # daily_limited stops cleanly without crashing
+            class LimitedFuyao(FakeFuyao):
+                def income_statements_batch(self, thscodes, *, period="quarterly", limit=4):
+                    self.daily_limited = True
+                    raise FuyaoDailyLimitError("daily_limited")
+
+            with mock.patch.object(uf, "OUT_DIR", out_dir), \
+                 mock.patch.object(uf, "INDEX_PATH", idx_path), \
+                 mock.patch.object(uf, "load_company_pool", return_value=pool), \
+                 mock.patch.object(uf, "_fetch_rows", side_effect=boom), \
+                 mock.patch.object(uf, "FuyaoClient", LimitedFuyao), \
+                 mock.patch.object(sys, "argv", ["update_financials.py", "--force"]):
+                rc3 = uf.main()
+            self.assertEqual(rc3, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
