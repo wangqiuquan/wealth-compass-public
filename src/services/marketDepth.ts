@@ -118,7 +118,16 @@ export async function fetchMarketEvents(code: string): Promise<MarketEvent[]> {
 }
 
 type Flow = { date: string; stamp: string; amounts: (number | null)[]; ratios: (number | null)[] };
+const FLOW_MAX_FAILS = 2;
+const FLOW_BACKOFF_MS = 3 * 60 * 1000;
+const flowBackoff = {
+  live: { fails: 0, pausedUntil: 0 },
+  hist: { fails: 0, pausedUntil: 0 },
+};
+
 async function flowRows(secid: string, live: boolean): Promise<Flow[]> {
+  const bucket = live ? flowBackoff.live : flowBackoff.hist;
+  if (Date.now() < bucket.pausedUntil) return [];
   const path = live
     ? 'push2.eastmoney.com/api/qt/stock/fflow/kline/get?lmt=0&klt=1'
     : 'push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=10&klt=101';
@@ -126,9 +135,19 @@ async function flowRows(secid: string, live: boolean): Promise<Flow[]> {
     `https://${path}&secid=${encodeURIComponent(secid)}&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61` +
     (live ? '' : ',f62,f63');
   const res = await fetchJsonWithFallback<{ data?: { klines?: string[] } }>(url).catch(() => null);
+  const klines = res?.data?.klines;
+  if (!res || !Array.isArray(klines) || klines.length === 0) {
+    bucket.fails += 1;
+    if (bucket.fails >= FLOW_MAX_FAILS) {
+      bucket.pausedUntil = Date.now() + FLOW_BACKOFF_MS;
+    }
+    return [];
+  }
+  bucket.fails = 0;
+  bucket.pausedUntil = 0;
   // Provider order: main, small, medium, large, super-large.
   const order = [1, 5, 4, 3, 2];
-  return (res?.data?.klines ?? [])
+  return klines
     .map((line) => {
       const p = line.split(',');
       return {

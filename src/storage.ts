@@ -128,73 +128,99 @@ function isQuotaError(err: unknown): boolean {
   );
 }
 
+function clampInt(v: unknown, fallback: number, min: number, max: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+function sanitizeSmcConfig(v: unknown): SmcPrefs {
+  if (!isPlainObject(v)) return DEFAULT_SMC_PREFS;
+  const s = v as Partial<SmcPrefs>;
+  return {
+    enabled: s.enabled !== undefined ? Boolean(s.enabled) : DEFAULT_SMC_PREFS.enabled,
+    swingLength: clampInt(s.swingLength, DEFAULT_SMC_PREFS.swingLength, 5, 200),
+    internalLength: clampInt(s.internalLength, DEFAULT_SMC_PREFS.internalLength, 2, 50),
+    showSwingStructure: s.showSwingStructure !== undefined ? Boolean(s.showSwingStructure) : DEFAULT_SMC_PREFS.showSwingStructure,
+    showInternalStructure: s.showInternalStructure !== undefined ? Boolean(s.showInternalStructure) : DEFAULT_SMC_PREFS.showInternalStructure,
+    showSwingOB: s.showSwingOB !== undefined ? Boolean(s.showSwingOB) : DEFAULT_SMC_PREFS.showSwingOB,
+    showInternalOB: s.showInternalOB !== undefined ? Boolean(s.showInternalOB) : DEFAULT_SMC_PREFS.showInternalOB,
+    maxOBCount: clampInt(s.maxOBCount, DEFAULT_SMC_PREFS.maxOBCount, 1, 20),
+    showFVG: s.showFVG !== undefined ? Boolean(s.showFVG) : DEFAULT_SMC_PREFS.showFVG,
+    showEQHL: s.showEQHL !== undefined ? Boolean(s.showEQHL) : DEFAULT_SMC_PREFS.showEQHL,
+    showZones: s.showZones !== undefined ? Boolean(s.showZones) : DEFAULT_SMC_PREFS.showZones,
+  };
+}
+
 export function loadUserState(): UserState {
+  // Parse main key in its own try/catch so corruption never discards intact split keys
+  let p: Record<string, unknown> = {};
   try {
     const raw = localStorage.getItem(KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    const p: Record<string, unknown> = isPlainObject(parsed) ? parsed : {};
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (isPlainObject(parsed)) p = parsed;
+    }
+  } catch {
+    p = {};
+  }
 
-    // Read split keys first; fall back to legacy single-key fields for seamless migration
-    let customClips: NewsItem[] = [];
-    try {
-      const clipsRaw = localStorage.getItem(CLIPS_KEY);
-      if (clipsRaw !== null) {
-        customClips = sanitizeClips(JSON.parse(clipsRaw));
-      } else if (Array.isArray(p.customClips)) {
-        customClips = sanitizeClips(p.customClips);
-      }
-    } catch {
+  // Read split keys first; fall back to legacy single-key fields for seamless migration
+  let customClips: NewsItem[] = [];
+  try {
+    const clipsRaw = localStorage.getItem(CLIPS_KEY);
+    if (clipsRaw !== null) {
+      customClips = sanitizeClips(JSON.parse(clipsRaw));
+    } else if (Array.isArray(p.customClips)) {
       customClips = sanitizeClips(p.customClips);
     }
+  } catch {
+    customClips = sanitizeClips(p.customClips);
+  }
 
-    let proDrawings: Record<string, SavedDrawing[]> = {};
-    try {
-      const drawingsRaw = localStorage.getItem(DRAWINGS_KEY);
-      if (drawingsRaw !== null) {
-        proDrawings = sanitizeDrawingsMap(JSON.parse(drawingsRaw));
-      } else if (isPlainObject(p.proDrawings)) {
-        proDrawings = sanitizeDrawingsMap(p.proDrawings);
-      }
-    } catch {
+  let proDrawings: Record<string, SavedDrawing[]> = {};
+  try {
+    const drawingsRaw = localStorage.getItem(DRAWINGS_KEY);
+    if (drawingsRaw !== null) {
+      proDrawings = sanitizeDrawingsMap(JSON.parse(drawingsRaw));
+    } else if (isPlainObject(p.proDrawings)) {
       proDrawings = sanitizeDrawingsMap(p.proDrawings);
     }
-
-    const wl = Array.isArray(p.chartWatchlist)
-      ? p.chartWatchlist.filter(
-          (w): w is WatchItem =>
-            isPlainObject(w) &&
-            typeof w.code === 'string' &&
-            typeof w.secid === 'string' &&
-            (w.exch === 'SH' || w.exch === 'SZ'),
-        )
-      : DEFAULT_WATCHLIST;
-
-    const smcRaw = isPlainObject(p.proSmcConfig) ? (p.proSmcConfig as Partial<SmcPrefs>) : null;
-    const styleRaw = p.masterStylePref;
-
-    return {
-      readNewsIds: isStringArray(p.readNewsIds),
-      favNewsIds: isStringArray(p.favNewsIds),
-      notesById: sanitizeNotes(p.notesById),
-      bookStatus: sanitizeBookStatus(p.bookStatus),
-      doneSteps: isStringArray(p.doneSteps),
-      favStocks: isStringArray(p.favStocks),
-      streakDates: isStringArray(p.streakDates),
-      customClips,
-      chartWatchlist: wl.length > 0 ? wl : DEFAULT_WATCHLIST,
-      chartDark: Boolean(p.chartDark),
-      proDark: p.proDark !== undefined ? Boolean(p.proDark) : true,
-      proDrawings,
-      proCostLines: sanitizeCostLines(p.proCostLines),
-      proSmcConfig: smcRaw ? { ...DEFAULT_SMC_PREFS, ...smcRaw } : DEFAULT_SMC_PREFS,
-      masterStylePref:
-        typeof styleRaw === 'string' && VALID_MASTER_STYLES.has(styleRaw as MasterStylePref)
-          ? (styleRaw as MasterStylePref)
-          : 'balanced',
-    };
   } catch {
-    return DEFAULT_STATE;
+    proDrawings = sanitizeDrawingsMap(p.proDrawings);
   }
+
+  const wl = Array.isArray(p.chartWatchlist)
+    ? p.chartWatchlist.filter(
+        (w): w is WatchItem =>
+          isPlainObject(w) &&
+          typeof w.code === 'string' &&
+          typeof w.secid === 'string' &&
+          (w.exch === 'SH' || w.exch === 'SZ'),
+      )
+    : DEFAULT_WATCHLIST;
+
+  const styleRaw = p.masterStylePref;
+
+  return {
+    readNewsIds: isStringArray(p.readNewsIds),
+    favNewsIds: isStringArray(p.favNewsIds),
+    notesById: sanitizeNotes(p.notesById),
+    bookStatus: sanitizeBookStatus(p.bookStatus),
+    doneSteps: isStringArray(p.doneSteps),
+    favStocks: isStringArray(p.favStocks),
+    streakDates: isStringArray(p.streakDates),
+    customClips,
+    chartWatchlist: wl.length > 0 ? wl : DEFAULT_WATCHLIST,
+    chartDark: Boolean(p.chartDark),
+    proDark: p.proDark !== undefined ? Boolean(p.proDark) : true,
+    proDrawings,
+    proCostLines: sanitizeCostLines(p.proCostLines),
+    proSmcConfig: sanitizeSmcConfig(p.proSmcConfig),
+    masterStylePref:
+      typeof styleRaw === 'string' && VALID_MASTER_STYLES.has(styleRaw as MasterStylePref)
+        ? (styleRaw as MasterStylePref)
+        : 'balanced',
+  };
 }
 
 export function saveUserState(s: UserState): { ok: boolean; quotaExceeded: boolean } {

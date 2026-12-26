@@ -15,6 +15,7 @@ interface Props {
   onToggleFavStock: (code: string) => void;
   onOpenChart?: (item: WatchItem) => void;
   onOpenProChart?: (item: WatchItem) => void;
+  onOpenReport?: (item: WatchItem) => void;
 }
 
 type StyleFilter = 'all' | StockStyle;
@@ -353,7 +354,7 @@ function RevenueProfitBarChart({ stock }: { stock: StockItem }) {
   );
 }
 
-export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMasterStyle, onToggleFavStock, onOpenChart, onOpenProChart }: Props) {
+export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMasterStyle, onToggleFavStock, onOpenChart, onOpenProChart, onOpenReport }: Props) {
   const stocks = globalSnap.stocks;
   const th = globalSnap.thermometer;
   const masterMap = useMemo(() => {
@@ -633,10 +634,29 @@ export function CompaniesTab({ globalSnap, favStocks, masterStyle, onChangeMaste
                     {failedId===id?' · 更新失败':''}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    {(selected.exch === 'SH' || selected.exch === 'SZ') && onOpenChart && (
+                    {onOpenReport && (
                       <button
                         type="button"
                         className="btn-ink"
+                        onClick={() =>
+                          onOpenReport({
+                            code: selected.code,
+                            name: selected.name,
+                            secid: selected.exch === 'HK'
+                              ? `116.${selected.code}`
+                              : `${selected.exch === 'SH' ? '1' : '0'}.${selected.code}`,
+                            exch: selected.exch === 'SH' ? 'SH' : 'SZ',
+                            isEtf: false,
+                          })
+                        }
+                      >
+                        财报深度讲读 →
+                      </button>
+                    )}
+                    {(selected.exch === 'SH' || selected.exch === 'SZ') && onOpenChart && (
+                      <button
+                        type="button"
+                        className={onOpenReport ? 'btn-soft' : 'btn-ink'}
                         onClick={() =>
                           onOpenChart({
                             code: selected.code,

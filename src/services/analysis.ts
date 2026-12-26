@@ -963,8 +963,22 @@ export function buildFinancialOneLiner(input: {
   const isFin = Boolean(input.isFinancial);
 
   // 1. Growth clause
+  const isLossNarrowing =
+    f.profit_yi != null &&
+    Number.isFinite(f.profit_yi) &&
+    f.profit_yi < 0 &&
+    prof != null &&
+    Number.isFinite(prof) &&
+    prof > 0;
   if (rev != null && Number.isFinite(rev) && prof != null && Number.isFinite(prof)) {
-    if (rev >= 0.15 && prof >= 0.15) {
+    if (isLossNarrowing) {
+      if (rev >= 0) {
+        clauses.push(`营收正增长且亏损收窄（营收 ${fmtPctText(rev, true)}、同比减亏 ${fmtPctText(prof)}），仍处于亏损期需关注扭亏进度`);
+      } else {
+        clauses.push(`收入回落但亏损收窄（营收 ${fmtPctText(rev, true)}、同比减亏 ${fmtPctText(prof)}），仍处于亏损期需关注盈利拐点`);
+      }
+      tags.push({ text: '同比减亏', tone: 'mid' });
+    } else if (rev >= 0.15 && prof >= 0.15) {
       clauses.push(`营收与利润双双高增（营收 ${fmtPctText(rev, true)}、净利 ${fmtPctText(prof, true)}），生意处于扩张期`);
       tags.push({ text: '双增扩张', tone: 'good' });
     } else if (rev >= 0 && prof >= 0) {

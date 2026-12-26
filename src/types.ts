@@ -576,6 +576,7 @@ export interface EtfProfileItem {
   top_holdings: EtfHoldingItem[];
   holders: EtfHoldersDetail | null;
   fetched_at: string;
+  pct_unit?: 'pct' | 'decimal';
 }
 
 export interface EtfProfileSnapshot {
@@ -628,4 +629,263 @@ export interface LiveFuyaoNoticeDetail {
   ai_summary?: string;
   date?: string;
   pc_url?: string;
+}
+
+/* ==========================================================================
+   Financial Reader Room (财报深度讲读室) — Normalized Statement Contracts
+   All monetary fields are in 亿元 (1e8 CNY/HKD) unless explicitly noted.
+   ========================================================================== */
+
+export type OrgAccountingType = 'general' | 'bank' | 'insurance' | 'securities';
+
+export interface IncomePeriod {
+  reportDate: string;          // YYYY-MM-DD
+  periodName: string;          // e.g. '2025年报' / '2026三季报'
+  reportType: string;          // '年报' | '中报' | '一季报' | '三季报' | etc.
+  noticeDate: string | null;
+  isAnnual: boolean;
+  // Core general / common (亿元)
+  totalOperateIncome: number | null;
+  operateIncome: number | null;
+  totalOperateCost: number | null;
+  operateCost: number | null;
+  operateTaxAdd: number | null;
+  saleExpense: number | null;
+  manageExpense: number | null;
+  researchExpense: number | null;
+  financeExpense: number | null;
+  feInterestExpense: number | null;
+  feInterestIncome: number | null;
+  otherIncome: number | null;
+  investIncome: number | null;
+  investJointIncome: number | null;
+  fairvalueChangeIncome: number | null;
+  creditImpairmentIncome: number | null;
+  assetImpairmentIncome: number | null;
+  assetDisposalIncome: number | null;
+  operateProfit: number | null;
+  nonbusinessIncome: number | null;
+  nonbusinessExpense: number | null;
+  totalProfit: number | null;
+  incomeTax: number | null;
+  netProfit: number | null;
+  parentNetProfit: number | null;
+  minorityInterest: number | null;
+  deductParentNetProfit: number | null;
+  basicEps: number | null;
+  // Bank-specific (亿元)
+  interestIncome?: number | null;
+  interestExpense?: number | null;
+  interestNetIncome?: number | null;
+  feeCommissionIncome?: number | null;
+  feeCommissionExpense?: number | null;
+  feeCommissionNetIncome?: number | null;
+  businessManageExpense?: number | null;
+  creditImpairmentLoss?: number | null;
+  // Insurance-specific (亿元)
+  earnedPremium?: number | null;
+  insuranceIncome?: number | null;
+  // Securities-specific (亿元)
+  agentSecurityNi?: number | null;
+  securityUnderwriteNi?: number | null;
+  assetManageNi?: number | null;
+}
+
+export interface BalancePeriod {
+  reportDate: string;
+  periodName: string;
+  reportType: string;
+  noticeDate: string | null;
+  isAnnual: boolean;
+  // Cash & financial assets (亿元)
+  monetaryFunds: number | null;
+  tradeFinAsset: number | null;     // TRADE_FINASSET_NOTFVTPL
+  lendFund: number | null;          // LEND_FUND (e.g. Moutai finance company deposits!)
+  // Working capital & operating assets (亿元)
+  noteAccountsRece: number | null;
+  accountsRece: number | null;
+  noteRece: number | null;
+  financeRece: number | null;
+  prepayment: number | null;
+  totalOtherRece: number | null;
+  inventory: number | null;
+  contractAsset: number | null;
+  otherCurrentAsset: number | null;
+  totalCurrentAssets: number | null;
+  // Non-current assets (亿元)
+  longEquityInvest: number | null;
+  otherEquityInvest: number | null;
+  otherNoncurrentFinAsset: number | null;
+  investRealestate: number | null;
+  fixedAsset: number | null;
+  cip: number | null;               // 在建工程
+  useRightAsset: number | null;
+  intangibleAsset: number | null;
+  developExpense: number | null;
+  goodwill: number | null;
+  longPrepaidExpense: number | null;
+  deferTaxAsset: number | null;
+  otherNoncurrentAsset: number | null;
+  totalNoncurrentAssets: number | null;
+  totalAssets: number | null;
+  // Current liabilities (亿元)
+  shortLoan: number | null;
+  noteAccountsPayable: number | null;
+  accountsPayable: number | null;
+  notePayable: number | null;
+  contractLiab: number | null;
+  advanceReceivables: number | null;
+  staffSalaryPayable: number | null;
+  taxPayable: number | null;
+  totalOtherPayable: number | null;
+  noncurrentLiab1Year: number | null;
+  otherCurrentLiab: number | null;
+  totalCurrentLiab: number | null;
+  // Non-current liabilities (亿元)
+  longLoan: number | null;
+  bondPayable: number | null;
+  leaseLiab: number | null;
+  longPayable: number | null;
+  predictLiab: number | null;
+  deferIncome: number | null;
+  deferTaxLiab: number | null;
+  totalNoncurrentLiab: number | null;
+  totalLiabilities: number | null;
+  // Equity (亿元)
+  shareCapital: number | null;
+  capitalReserve: number | null;
+  treasuryShares: number | null;
+  surplusReserve: number | null;
+  unassignProfit: number | null;    // 未分配利润 (UNASSIGN_RPOFIT)
+  totalParentEquity: number | null;
+  minorityEquity: number | null;
+  totalEquity: number | null;
+  // Bank-specific (亿元)
+  cashDepositPbc?: number | null;
+  depositInterbank?: number | null;
+  loanAdvance?: number | null;
+  fvtplFinAsset?: number | null;
+  amortizeCostFinAsset?: number | null;
+  fvtociFinAsset?: number | null;
+  acceptDeposit?: number | null;
+  iofiDeposit?: number | null;
+  borrowFund?: number | null;
+  otherEquityTool?: number | null;
+  // Insurance / Securities specific (亿元)
+  advancePremium?: number | null;
+  agentTradeSecurity?: number | null;
+}
+
+export interface CashflowPeriod {
+  reportDate: string;
+  periodName: string;
+  reportType: string;
+  noticeDate: string | null;
+  isAnnual: boolean;
+  // Operating (亿元)
+  salesServices: number | null;
+  receiveTaxRefund: number | null;
+  receiveOtherOperate: number | null;
+  totalOperateInflow: number | null;
+  buyServices: number | null;
+  payStaffCash: number | null;
+  payAllTax: number | null;
+  payOtherOperate: number | null;
+  totalOperateOutflow: number | null;
+  netCashOperate: number | null;    // OCF
+  // Investing (亿元)
+  withdrawInvest: number | null;
+  receiveInvestIncome: number | null;
+  disposalLongAsset: number | null;
+  totalInvestInflow: number | null;
+  constructLongAsset: number | null; // Capex
+  investPayCash: number | null;
+  obtainSubsidiaryOther: number | null;
+  totalInvestOutflow: number | null;
+  netCashInvest: number | null;
+  // Financing (亿元)
+  acceptInvestCash: number | null;
+  receiveLoanCash: number | null;
+  issueBond: number | null;
+  totalFinanceInflow: number | null;
+  payDebtCash: number | null;
+  assignDividendProfit: number | null; // ASSIGN_DIVIDEND_PORFIT
+  payOtherFinance: number | null;
+  totalFinanceOutflow: number | null;
+  netCashFinance: number | null;
+  // Summary & indirect D&A (亿元)
+  rateChangeEffect: number | null;
+  cceAdd: number | null;
+  beginCce: number | null;
+  endCce: number | null;
+  faIrDepr: number | null;          // 固定资产及投资性房地产折旧
+  iaAmortize: number | null;        // 无形资产摊销
+  lpeAmortize: number | null;       // 长期待摊费用摊销
+  // Bank-specific (亿元)
+  customerDepositAdd?: number | null;
+  loanAdvanceAdd?: number | null;
+}
+
+export interface BankMetrics {
+  reportDate: string;
+  periodName: string;
+  /** 扣非加权 ROE (%) */
+  roeDeductWeightedPct: number | null;
+  /** 不良贷款率 (%) */
+  nonPerLoanPct: number | null;
+  /** 拨备覆盖率 (%) */
+  provisionCoveragePct: number | null;
+  /** 拨贷比 (%) */
+  loanProvisionRatioPct: number | null;
+  /** 净息差 (%) */
+  netInterestMarginPct: number | null;
+  /** 净利差 (%) */
+  netInterestSpreadPct: number | null;
+  /** 资本充足率 (%) */
+  capitalAdequacyPct: number | null;
+  /** 核心一级资本充足率 (%) */
+  coreTier1AdequacyPct: number | null;
+  /** 一级资本充足率 (%) */
+  tier1AdequacyPct: number | null;
+  /** 存贷比 (小数比率如 0.7265 = 72.65%，切勿再除以 100) */
+  loanToDepositRatio: number | null;
+}
+
+export interface EarningsPreviewItem {
+  reportDate: string;
+  noticeDate: string | null;
+  predictType: string;              // 预增 / 略增 / 首亏 / 减亏 / 扭亏 etc.
+  predictContent: string;
+  changeReason: string;
+  profitLowerYi: number | null;
+  profitUpperYi: number | null;
+  chgLowerPct: number | null;
+  chgUpperPct: number | null;
+}
+
+export interface FinancialStatementBundle {
+  code: string;
+  secucode: string;                 // e.g. '600519.SH' or '00700.HK'
+  exch: 'SH' | 'SZ' | 'HK';
+  name: string;
+  currency: 'CNY' | 'HKD';
+  orgType: OrgAccountingType;
+  orgTypeLabel: string;             // '通用' | '银行' | '保险' | '证券'
+  source: 'snapshot' | 'live_eastmoney' | 'live_hk';
+  fetchedAt: string;
+  latestReportDate: string;
+  latestNoticeDate: string | null;
+  /** Recent quarterly/interim/annual periods, newest first */
+  recentIncome: IncomePeriod[];
+  recentBalance: BalancePeriod[];
+  recentCashflow: CashflowPeriod[];
+  /** Last ~5 annual reports, newest first */
+  annualIncome: IncomePeriod[];
+  annualBalance: BalancePeriod[];
+  annualCashflow: CashflowPeriod[];
+  /** Bank regulatory KPIs (newest first), empty for non-banks */
+  bankMetrics: BankMetrics[];
+  /** Main indicator summary rows (for ROE/gross/net margin/debt ratio fallback or HK) */
+  previews: EarningsPreviewItem[];
+  warnings: string[];
 }

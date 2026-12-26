@@ -65,7 +65,7 @@ import {
   buildTechnicalDiagnosis,
   calcBOLL,
   calcMACD,
-  calcRSI,
+  calcRSIAligned,
   calcSMA,
   matchIndexForEtf,
 } from '../services/analysis';
@@ -77,7 +77,15 @@ import {
   evaluateStockMasters,
   type MasterReport,
 } from '../services/masters';
-import { SAME_POOL_EMPIRICAL, fetchValidationSummary, fmtStatPct, type ValidationSummary } from '../services/validationStats';
+import {
+  fetchValidationSummary,
+  fmtStatPct,
+  formatDrawdownRange,
+  formatForwardSettlementNote,
+  formatSamePoolNote,
+  formatWinRateRange,
+  type ValidationSummary,
+} from '../services/validationStats';
 
 interface Props {
   globalSnap: GlobalSnapshot | null;
@@ -92,6 +100,7 @@ interface Props {
   onChangeMasterStyle: (pref: MasterStylePref) => void;
   onJump: (tab: TabKey) => void;
   onOpenProChart?: (item: WatchItem) => void;
+  onOpenReport?: (item: WatchItem) => void;
   onToast: (msg: string) => void;
 }
 
@@ -146,37 +155,11 @@ function MastersRoundtableBlock({
     };
   }, []);
   const g12 = valSummary?.graham12m;
-  const o12 = valSummary?.oneil12m;
-  const winTxt =
-    g12 && o12
-      ? `格雷厄姆 ${fmtStatPct(g12.winRate)} · 欧奈尔 ${fmtStatPct(o12.winRate)}`
-      : g12
-      ? `格雷厄姆 ${fmtStatPct(g12.winRate)}`
-      : o12
-      ? `欧奈尔 ${fmtStatPct(o12.winRate)}`
-      : '暂无样本';
-  const ddTxt =
-    g12 && o12
-      ? `${fmtStatPct(g12.avgDd)} ~ ${fmtStatPct(o12.avgDd)}`
-      : g12?.avgDd != null
-      ? fmtStatPct(g12.avgDd)
-      : o12?.avgDd != null
-      ? fmtStatPct(o12.avgDd)
-      : '—';
-  const winRates = [g12?.winRate, o12?.winRate].filter((x): x is number => x != null && Number.isFinite(x));
-  const winRangeTxt =
-    winRates.length >= 2
-      ? `${fmtStatPct(Math.min(...winRates))}–${fmtStatPct(Math.max(...winRates))}`
-      : winRates.length === 1
-      ? fmtStatPct(winRates[0])
-      : '待更新';
-  const settledCount = valSummary?.settledForwardCount ?? 0;
-  const forwardStatusTxt =
-    valSummary === null
-      ? '前向跟踪统计加载中。'
-      : settledCount > 0
-      ? `上线后无幸存者偏差的前向跟踪已到期结算 ${settledCount} 条。`
-      : '上线后无幸存者偏差的前向跟踪尚未到期结算。';
+  const winRangeTxt = formatWinRateRange(valSummary);
+  const ddRangeTxt = formatDrawdownRange(valSummary);
+  const samePool = valSummary?.samePoolEmpirical ?? null;
+  const forwardStatusTxt = formatForwardSettlementNote(valSummary);
+  const samePoolNote = formatSamePoolNote(valSummary);
   const colsClass = report.mode === 'etf' ? 'masters-grid-3' : 'masters-grid-6';
   return (
     <div className="sheet-section masters-section">
@@ -247,22 +230,24 @@ function MastersRoundtableBlock({
         <div className="masters-cred-pills mono">
           <div className="masters-cred-pill">
             <span>12M 跑赢基准胜率</span>
-            <strong>{winTxt}</strong>
+            <strong>{winRangeTxt}</strong>
           </div>
           <div className="masters-cred-pill">
             <span>历史平均最大回撤</span>
-            <strong className="down">{ddTxt}</strong>
+            <strong className="down">{ddRangeTxt}</strong>
           </div>
           <div className="masters-cred-pill">
             <span>同池防陷阱实测 (12M)</span>
             <strong>
-              低PE中位 {fmtStatPct(SAME_POOL_EMPIRICAL.lowPeMedian, true)} vs 中位PE {fmtStatPct(SAME_POOL_EMPIRICAL.midPeMedian, true)}
+              {samePool
+                ? `低PE中位 ${fmtStatPct(samePool.lowPeMedian, true)} vs 中位PE ${fmtStatPct(samePool.midPeMedian, true)}`
+                : '待加载'}
             </strong>
           </div>
           <div className="masters-cred-pill">
             <span>上线无偏前向跟踪</span>
             <strong>
-              已归档 {valSummary?.tracking ?? '—'} 条 · 到期 {valSummary?.settledForwardCount ?? 0} 条
+              已评分 {valSummary?.trackingScored ?? '—'} 条 · 到期 {valSummary?.settledForwardCount ?? 0} 条
             </strong>
           </div>
         </div>
@@ -281,17 +266,15 @@ function MastersRoundtableBlock({
               <strong>明确失灵与风险边界</strong>
               <ul>
                 <li>
-                  12M 跑赢基准胜率{winRates.length > 0 ? `约 ${winRangeTxt}` : '暂缺'}（接近抛硬币）；平均超额（如{' '}
+                  12M 跑赢基准胜率{valSummary ? `约 ${winRangeTxt}` : '暂缺'}（接近抛硬币）；平均超额（如{' '}
                   {g12 ? fmtStatPct(g12.avgExcess, true) : '暂缺'}）受精选池幸存者偏差与少数大牛股右尾拉动。
                 </li>
                 <li>
-                  防不住低估值陷阱：同池 {SAME_POOL_EMPIRICAL.samples12m} 个 12M 扩展窗口样本中，低 PE 高分组中位收益{' '}
-                  {fmtStatPct(SAME_POOL_EMPIRICAL.lowPeMedian, true)}（胜率 {fmtStatPct(SAME_POOL_EMPIRICAL.lowPePosRate)}）反输中位估值组{' '}
-                  {fmtStatPct(SAME_POOL_EMPIRICAL.midPeMedian, true)}
+                  防不住低估值陷阱：{samePoolNote}
                   {g12?.worst ? `（最差案例如 ${g12.worst.name} ${fmtStatPct(g12.worst.excess, true)}）` : ''}。
                 </li>
                 <li>
-                  {forwardStatusTxt}且财务指标无法识别管理层诚信、政策剧变与护城河瓦解。
+                  {forwardStatusTxt}；且财务指标无法识别管理层诚信、政策剧变与护城河瓦解。
                 </li>
               </ul>
             </div>
@@ -541,6 +524,7 @@ export function ChartTerminalTab({
   onChangeMasterStyle,
   onJump,
   onOpenProChart,
+  onOpenReport,
   onToast,
 }: Props) {
   const [target, setTarget] = useState<WatchItem>(() => initialTarget || watchlist[0] || QUICK_PRESETS[0]);
@@ -805,6 +789,8 @@ export function ChartTerminalTab({
           setEtfProfilePctUnit(null);
           const liveItem = await fetchLiveEtfProfile(target.code, target.exch);
           if (!alive) return;
+          const liveUnit = (liveItem as (EtfProfileItem & { pct_unit?: string }) | null)?.pct_unit ?? 'pct';
+          setEtfProfilePctUnit(liveItem ? liveUnit : null);
           setEtfProfile(liveItem);
           setEtfProfileLoading(false);
         })
@@ -1178,21 +1164,9 @@ export function ChartTerminalTab({
         const s12 = subChart.addSeries(LineSeries, { color: darkMode ? '#61AFEF' : '#1D4E68', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
         const s24 = subChart.addSeries(LineSeries, { color: darkMode ? '#E06C75' : '#8C2D19', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
         draw(bars => {
-          // Align RSI points to main chart logical indices by prepending whitespace { time } entries.
-          const alignRsi = (pts: ReturnType<typeof calcRSI>) => {
-            if (!pts.length) return [] as Array<{ time: Time } | { time: Time; value: number }>;
-            const firstTime = pts[0].time;
-            const out: Array<{ time: Time } | { time: Time; value: number }> = [];
-            for (const b of bars) {
-              if (b.time < firstTime) out.push({ time: b.time as Time });
-              else break;
-            }
-            for (const x of pts) out.push({ time: x.time as Time, value: x.value });
-            return out;
-          };
-          s6.setData(alignRsi(calcRSI(bars, 6)));
-          s12.setData(alignRsi(calcRSI(bars, 12)));
-          s24.setData(alignRsi(calcRSI(bars, 24)));
+          s6.setData(calcRSIAligned(bars, 6) as Array<{ time: Time } | { time: Time; value: number }>);
+          s12.setData(calcRSIAligned(bars, 12) as Array<{ time: Time } | { time: Time; value: number }>);
+          s24.setData(calcRSIAligned(bars, 24) as Array<{ time: Time } | { time: Time; value: number }>);
         });
         s12.createPriceLine({ price: 70, color: `${upColor}88`, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
         s12.createPriceLine({ price: 30, color: `${downColor}88`, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
@@ -1639,6 +1613,15 @@ export function ChartTerminalTab({
               <button type="button" className="btn-soft" onClick={onToggleDark}>
                 {darkMode ? '浅色报刊' : '深色看盘'}
               </button>
+              {!target.isEtf && onOpenReport && (
+                <button
+                  type="button"
+                  className="btn-soft"
+                  onClick={() => onOpenReport({ code: target.code, name: displayName, secid: target.secid, exch: target.exch, isEtf: false })}
+                >
+                  财报深度讲读 →
+                </button>
+              )}
               {onOpenProChart && (
                 <button
                   type="button"
@@ -1842,11 +1825,22 @@ export function ChartTerminalTab({
               {displayName} · {target.isEtf ? 'ETF 专属大白话分析看板' : '全面大白话体检与财报看板'}
             </h2>
           </div>
-          {!target.isEtf && curatedMatch && (
-            <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>
-              查看公司档案 →
-            </button>
-          )}
+          <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+            {!target.isEtf && onOpenReport && (
+              <button
+                type="button"
+                className="btn-soft"
+                onClick={() => onOpenReport({ code: target.code, name: displayName, secid: target.secid, exch: target.exch, isEtf: false })}
+              >
+                财报深度讲读 →
+              </button>
+            )}
+            {!target.isEtf && curatedMatch && (
+              <button type="button" className="link-arrow" onClick={() => onJump('stocks')}>
+                查看公司档案 →
+              </button>
+            )}
+          </div>
         </div>
 
         <p className="muted-sm">{analysisStamp(quote,financials[0]?.report_date,dailyBars[dailyBars.length-1]?.label)}</p>

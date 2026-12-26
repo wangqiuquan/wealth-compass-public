@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
   deployments: read
   pages: write
   id-token: write
@@ -37,7 +36,7 @@ jobs:
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          MAIN_SHA=$(git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" refs/heads/main | awk '{print $1}')
+          MAIN_SHA=$(git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" refs/heads/main 2>/dev/null | awk '{print $1}' || true)
           LAST_SHA=$(python3 - <<'PY'
           import json, os, urllib.request
           repo = os.environ['REPO']

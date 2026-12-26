@@ -40,6 +40,19 @@ function fmtSealRate(v: number | null | undefined, pctUnit?: 'pct' | 'ratio'): s
   return `${pct.toFixed(1)}%`;
 }
 
+const STALE_SECTION_LABELS: Record<string, string> = {
+  limit_up_pool: '涨停梯队',
+  limit_down_stock_count: '跌停统计',
+  hot_stocks_anomaly: '热股异动',
+  dragon_tiger: '龙虎榜',
+  topics: '深度专题',
+  stats: '涨停统计',
+};
+
+function labelStaleSection(key: string): string {
+  return STALE_SECTION_LABELS[key] || key;
+}
+
 function toWatchItem(thscode: string, ticker: string, name: string): WatchItem | null {
   const code = /^\d{6}$/.test(ticker) ? ticker : (thscode || '').split('.')[0];
   if (!/^\d{6}$/.test(code)) return null;
@@ -133,7 +146,7 @@ export function ThsPulseSection({ pulse, onOpenChart, onOpenProChart }: Props) {
 
       {staleSections.length > 0 && (
         <div className="ths-stale-note mono" role="status">
-          以下栏目暂沿用缓存或数据暂缺：{staleSections.join('、')}
+          以下栏目暂沿用缓存或数据暂缺：{staleSections.map(labelStaleSection).join('、')}
         </div>
       )}
 

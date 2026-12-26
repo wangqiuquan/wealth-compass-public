@@ -66,24 +66,39 @@ jobs:
               except (ValueError, KeyError, OSError, TypeError):
                   return False
 
+          def fin_recent(path):
+              try:
+                  with open(path, encoding='utf-8') as f:
+                      meta = json.load(f)['meta']
+                  if int(meta.get('cached_count') or 0) < 100:
+                      return False
+                  stamp = datetime.fromisoformat(meta['generated_at'].replace('Z', '+00:00'))
+                  if stamp.tzinfo is None:
+                      stamp = stamp.replace(tzinfo=timezone.utc)
+                  return (now - stamp) < timedelta(hours=20)
+              except (ValueError, KeyError, OSError, TypeError):
+                  return False
+
           if os.environ['SCHEDULED'] != 'true':
-              need_global = need_news = need_ths = need_etf = True
+              need_global = need_news = need_ths = need_etf = need_fin = True
           else:
               need_global = not recent('public/data/global-snapshot.json')
               need_news = not recent('public/data/news-snapshot.json')
               need_ths = not recent('public/data/ths-pulse.json')
               need_etf = not etf_recent('public/data/etf-profiles.json')
+              need_fin = not fin_recent('public/data/financials/index.json')
 
-          any_needed = any((need_global, need_news, need_ths, need_etf))
+          any_needed = any((need_global, need_news, need_ths, need_etf, need_fin))
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
               print(f'need_global={str(need_global).lower()}', file=f)
               print(f'need_news={str(need_news).lower()}', file=f)
               print(f'need_ths={str(need_ths).lower()}', file=f)
               print(f'need_etf={str(need_etf).lower()}', file=f)
+              print(f'need_fin={str(need_fin).lower()}', file=f)
               print(f'needed={str(any_needed).lower()}', file=f)
           print(
               f'{now.isoformat()} due={due.isoformat()} '
-              f'need_global={need_global} need_news={need_news} need_ths={need_ths} need_etf={need_etf}'
+              f'need_global={need_global} need_news={need_news} need_ths={need_ths} need_etf={need_etf} need_fin={need_fin}'
           )
           PY
 
@@ -133,6 +148,12 @@ jobs:
           HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
         run: python scripts/update_etf_profiles.py
 
+      - name: Update incremental financial statement snapshots (150 curated stocks)
+        id: financials
+        continue-on-error: true
+        if: steps.freshness.outputs.need_fin == 'true'
+        run: python scripts/update_financials.py
+
       - name: Commit updated snapshots if changed
         if: steps.freshness.outputs.needed == 'true'
         run: |
@@ -143,6 +164,7 @@ jobs:
           HAS_GLOBAL=0
           HAS_THS=0
           HAS_ETF=0
+          HAS_FIN=0
 
           if [ "${{ steps.news.outcome }}" = "success" ] && [ -f public/data/news-snapshot.json ]; then
             cp public/data/news-snapshot.json "$STAGE/news-snapshot.json"
@@ -163,8 +185,12 @@ jobs:
             cp public/data/etf-profiles.json "$STAGE/etf-profiles.json"
             HAS_ETF=1
           fi
+          if [ "${{ steps.financials.outcome }}" = "success" ] && [ -f public/data/financials/index.json ]; then
+            cp -r public/data/financials "$STAGE/financials"
+            HAS_FIN=1
+          fi
 
-          if [ "$HAS_NEWS" -eq 0 ] && [ "$HAS_GLOBAL" -eq 0 ] && [ "$HAS_THS" -eq 0 ] && [ "$HAS_ETF" -eq 0 ]; then
+          if [ "$HAS_NEWS" -eq 0 ] && [ "$HAS_GLOBAL" -eq 0 ] && [ "$HAS_THS" -eq 0 ] && [ "$HAS_ETF" -eq 0 ] && [ "$HAS_FIN" -eq 0 ]; then
             echo "No successful collector outputs to publish."
             exit 0
           fi
@@ -197,6 +223,11 @@ jobs:
               cp "$STAGE/etf-profiles.json" public/data/etf-profiles.json
               git add public/data/etf-profiles.json
             fi
+            if [ "$HAS_FIN" -eq 1 ]; then
+              rm -rf public/data/financials
+              cp -r "$STAGE/financials" public/data/financials
+              git add -A public/data/financials
+            fi
 
             if git diff --cached --quiet; then
               echo "Snapshots unchanged; nothing to commit."
@@ -215,5 +246,5 @@ jobs:
           exit 1
 
       - name: Report partial update
-        if: steps.markets.outcome == 'failure' || steps.news.outcome == 'failure' || steps.ths_pulse.outcome == 'failure' || steps.etf_profiles.outcome == 'failure'
+        if: steps.markets.outcome == 'failure' || steps.news.outcome == 'failure' || steps.ths_pulse.outcome == 'failure' || steps.etf_profiles.outcome == 'failure' || steps.financials.outcome == 'failure'
         run: echo "::warning::One or more collectors failed. Retained their prior snapshots."

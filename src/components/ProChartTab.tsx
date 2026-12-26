@@ -1249,7 +1249,6 @@ export default function ProChartTab({
   const [legendMode, setLegendMode] = useState<LegendMode>(readLegendMode);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [mobileDrawOpen, setMobileDrawOpen] = useState(false);
-  const [replayCfgOpen, setReplayCfgOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 768);
   const [settings,setSettings]=useState(readSettings)
   const [indicator,selectIndicator]=useState('')
   const [notify,setNotify]=useState(false)
@@ -1263,7 +1262,7 @@ export default function ProChartTab({
       return next;
     });
   }, []);
-  const [sideTab, setSideTab] = useState<'smc' | 'masters' | 'watch'>('smc');
+  const [sideTab, setSideTab] = useState<'smc' | 'masters' | 'watch' | 'replay'>('smc');
   const [smcMenuOpen, setSmcMenuOpen] = useState(false);
   const [indMenuOpen, setIndMenuOpen] = useState(false);
   const [costMenuOpen, setCostMenuOpen] = useState(false);
@@ -1681,6 +1680,28 @@ export default function ProChartTab({
     return `与同期买入持有基准基本持平（差值 ${(diff * 100).toFixed(1)}%）。${ddTxt}${wrTxt}，重点看回撤控制是否更从容。`;
   }, [showReplaySummary, replayReturnPct, replayBenchPct, replaySim.maxDrawdown, replaySim.rounds, replaySim.wins]);
 
+  const replayPosVal = replayCurBar && replayCurBar.close > 0 ? replaySim.shares * replayCurBar.close : 0;
+  const replayFloatPnl =
+    replaySim.shares > 1e-8 && replaySim.avgCost > 0 && replayCurBar && replayCurBar.close > 0
+      ? (replayCurBar.close - replaySim.avgCost) * replaySim.shares
+      : 0;
+  const replayFloatPct =
+    replaySim.shares > 1e-8 && replaySim.avgCost > 0 && replayCurBar && replayCurBar.close > 0
+      ? replayCurBar.close / replaySim.avgCost - 1
+      : null;
+  const replayPosPct =
+    replaySim.shares > 1e-8 && replayCurBar && replayCurBar.close > 0
+      ? Math.min(100, (replayPosVal / Math.max(1, replayEquity)) * 100)
+      : 0;
+
+  const revealBlindTest = () => {
+    setBlindRevealed(true);
+    setReplayPlaying(false);
+    if (window.location.hash === '#pro/blind') {
+      window.location.hash = `pro/${activePane.target.code}`;
+    }
+  };
+
   const toggleReplayMode = () => {
     if (replayOpen) {
       setReplayPlaying(false);
@@ -1691,6 +1712,7 @@ export default function ProChartTab({
       blindStartRatioRef.current = null;
       setSimWarn(null);
       setReplayKdata(null);
+      setSideTab('smc');
       if (window.location.hash === '#pro/blind') {
         window.location.hash = `pro/${activePane.target.code}`;
       }
@@ -1706,13 +1728,16 @@ export default function ProChartTab({
     setSmcMenuOpen(false);
     setIndMenuOpen(false);
     setCostMenuOpen(false);
+    setPure(false);
+    setSideTab('replay');
+    setSideOpen(true);
     // Default replay simulation to 后复权 (fqt=2) for continuous positive dividend-adjusted returns.
     const patch: Partial<PaneState> = { fqt: 2 };
     if (!isDailyOrAbove(activePane.tf)) {
       patch.tf = '101';
     }
     updateActivePane(patch);
-    onToast('已进入回放练习（默认切换后复权口径，避免负价与假除权回撤）');
+    onToast('已进入回放练习（右侧已展开「回测演练」，默认后复权口径）');
   };
 
   const toggleActiveFullHistory = () => {
@@ -1849,14 +1874,14 @@ export default function ProChartTab({
   useEffect(()=>{
     const id=requestAnimationFrame(()=>charts.current.forEach(c=>c.resize()))
     return ()=>cancelAnimationFrame(id)
-  },[fullscreen,pure,sideOpen,replayOpen,layout,mobileToolsOpen,mobileDrawOpen,replayCfgOpen])
+  },[fullscreen,pure,sideOpen,replayOpen,layout,mobileToolsOpen,mobileDrawOpen])
   const toggleFullscreen=()=>{
     if(fullscreen){
       if(document.fullscreenElement) void document.exitFullscreen()
       setFullscreen(false)
     } else {
       if(window.innerWidth<=1080)setSideOpen(false)
-      if(window.innerWidth<=768){setMobileToolsOpen(false);setMobileDrawOpen(false);setReplayCfgOpen(false)}
+      if(window.innerWidth<=768){setMobileToolsOpen(false);setMobileDrawOpen(false)}
       setFullscreen(true)
       terminalRef.current?.requestFullscreen?.().catch(()=>setFullscreen(true))
     }
@@ -2319,278 +2344,127 @@ export default function ProChartTab({
         <ProIndicators key={activeId} names={names} chart={charts.current.get(activeId)} settings={settings} update={setSettings}
           selected={indicator} select={selectIndicator} remove={removeIndicator}/>
       </div>
-      {/* Immersive Bar Replay & Blind-Test Training Control Strip */}
+      {/* Slim 1-Row TradingView-Style Bar Replay Transport Strip */}
       {replayOpen && (
-        <section className="pro-replay-bar" aria-label="K线回放与盲测控制条">
-          <div className={`pro-replay-top ${replayCfgOpen ? 'is-open' : ''}`}>
-            <div className="pro-replay-group">
-              <span className="pro-replay-title">
-                {replayBlindMask ? '盲测训练营（零未来函数）' : 'K 线回放练习（零未来函数）'}
-              </span>
-              {!replayLoading && replayTotal > 0 && (
-                <span className="pro-replay-span mono">
-                  {replayBlindMask
-                    ? `已盲测 ${Math.max(0, replayIdx - replayStartIdx)} 根 · 起点与年份已遮罩`
-                    : `${String(fullReplayBarsRef.current[0]?.time || '').slice(0, 7)} ~ ${String(fullReplayBarsRef.current[replayTotal - 1]?.time || '').slice(0, 7)} · 共 ${replayTotal} 根`}
-                </span>
-              )}
-              {replayLoading && <span className="pro-replay-span mono">正在加载上市至今全量历史 K 线…</span>}
-              {replayError && <span className="pro-replay-err">{replayError}</span>}
-            </div>
+        <section className="pro-replay-transport" aria-label="K线回放播放控制条">
+          <span className={`pro-replay-mode-badge mono ${replayBlindMask ? 'is-blind' : ''}`}>
+            {replayBlindMask ? '盲测' : '回放'}
+          </span>
 
-            <div className="pro-replay-group">
-              {!replayBlindMask && (
-                <label className="pro-replay-date-lbl mono">
-                  <span>起点</span>
-                  <input
-                    type="date"
-                    className="pro-replay-date-input mono"
-                    value={replayDateInput}
-                    disabled={replayLoading || !replayTotal}
-                    onChange={(e) => {
-                      setReplayDateInput(e.target.value);
-                      if (e.target.value) jumpReplayByDate(e.target.value);
-                    }}
-                  />
-                </label>
-              )}
-              {([1, 3, 5, 10] as const).map((y) => (
-                <button
-                  key={y}
-                  type="button"
-                  className="pro-replay-chip"
-                  disabled={replayLoading || !replayTotal}
-                  onClick={() => jumpReplayByYears(y)}
-                >
-                  {y}年前
-                </button>
-              ))}
-              <button
-                type="button"
-                className={`pro-replay-chip is-blind-btn ${replayBlindMask ? 'active' : ''}`}
-                disabled={replayLoading || !replayTotal}
-                onClick={startBlindRandom}
-                title="随机抽取历史中段（至少留 180 根前序 + 120 根后续），遮罩名称/代码/年份盲测"
-              >
-                盲测随机起点
-              </button>
-              {replayBlindMask && (
-                <button
-                  type="button"
-                  className="pro-replay-chip is-reveal-btn"
-                  onClick={() => {
-                    setBlindRevealed(true);
-                    setReplayPlaying(false);
-                    if (window.location.hash === '#pro/blind') {
-                      window.location.hash = `pro/${activePane.target.code}`;
-                    }
-                  }}
-                >
-                  揭晓盲测
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="pro-replay-controls">
-            <div className="pro-replay-group">
-              <button
-                type="button"
-                className={`pro-replay-btn-main ${replayPlaying ? 'is-playing' : ''}`}
-                disabled={replayLoading || !replayTotal || replayEnded}
-                onClick={() => setReplayPlaying((v) => !v)}
-                title="快捷键：空格键 Space"
-              >
-                {replayPlaying ? '⏸ 暂停' : '▶ 播放'}
-              </button>
-              <button
-                type="button"
-                className="pro-replay-chip mono"
-                disabled={replayLoading || !replayTotal || replayEnded}
-                onClick={() => {
-                  setReplayPlaying(false);
-                  setReplayIdx((p) => Math.min(replayTotal - 1, p + 1));
-                }}
-                title="快捷键：右方向键 →"
-              >
-                +1 根
-              </button>
-              <button
-                type="button"
-                className="pro-replay-chip mono"
-                disabled={replayLoading || !replayTotal || replayEnded}
-                onClick={() => {
-                  setReplayPlaying(false);
-                  setReplayIdx((p) => Math.min(replayTotal - 1, p + 5));
-                }}
-              >
-                +5 根
-              </button>
-              <div className="pro-replay-speeds" role="group" aria-label="播放倍速">
-                {([1, 2, 5] as const).map((sp) => (
-                  <button
-                    key={sp}
-                    type="button"
-                    className={`pro-replay-speed-btn mono ${replaySpeed === sp ? 'active' : ''}`}
-                    onClick={() => setReplaySpeed(sp)}
-                  >
-                    {sp}x
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className={`pro-replay-chip pro-mobile-only ${replayCfgOpen ? 'active' : ''}`}
-                onClick={() => setReplayCfgOpen((v) => !v)}
-              >
-                {replayCfgOpen ? '收起点' : '起点/盲测'}
-              </button>
-            </div>
-
-            <div className="pro-replay-slider-wrap">
+          {!replayBlindMask && (
+            <label className="pro-replay-date-lbl mono" title="选择回放起点日期">
+              <span>起点</span>
               <input
-                type="range"
-                className="pro-replay-slider"
-                min={replaySim.trades.length ? replayIdx : replayBlindMask ? replayStartIdx : 0}
-                title="交易后仅可向前播放，回退请先重置模拟"
-                max={Math.max(0, replayTotal - 1)}
-                value={Math.min(replayIdx, Math.max(0, replayTotal - 1))}
-                disabled={replayLoading || replayTotal <= 1}
+                type="date"
+                className="pro-replay-date-input mono"
+                value={replayDateInput}
+                disabled={replayLoading || !replayTotal}
                 onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if ((replaySim.trades.length && next < replayIdx) || (replayBlindMask && next < replayStartIdx)) return;
-                  setReplayPlaying(false);
-                  if (next < replayIdx) {
-                    jumpReplayToIndex(next, {keepReveal:true});
-                    return;
-                  }
-                  setReplayIdx(next);
-                  if (!replayBlindMask && fullReplayBarsRef.current[next]) {
-                    setReplayDateInput(String(fullReplayBarsRef.current[next].time).slice(0, 10));
-                  }
+                  setReplayDateInput(e.target.value);
+                  if (e.target.value) jumpReplayByDate(e.target.value);
                 }}
               />
-              <span className="pro-replay-pos mono">
-                {replayBlindMask
-                  ? `${replayIdx - replayStartIdx + 1} 步`
-                  : `${replayIdx + 1} / ${replayTotal}${replayCurBar ? ` · ${String(replayCurBar.time).slice(0, 10)}` : ''}`}
-              </span>
-            </div>
+            </label>
+          )}
 
-            <button
-              type="button"
-              className="pro-replay-chip is-exit"
-              onClick={toggleReplayMode}
-            >
-              退出回放
-            </button>
+          <button
+            type="button"
+            className={`pro-replay-chip is-blind-btn ${replayBlindMask ? 'active' : ''}`}
+            disabled={replayLoading || !replayTotal}
+            onClick={startBlindRandom}
+            title="随机抽取历史中段（至少留 180 根前序 + 120 根后续），遮罩名称/代码/年份盲测"
+          >
+            盲测随机起点
+          </button>
+
+          <button
+            type="button"
+            className={`pro-replay-btn-main ${replayPlaying ? 'is-playing' : ''}`}
+            disabled={replayLoading || !replayTotal || replayEnded}
+            onClick={() => setReplayPlaying((v) => !v)}
+            title="快捷键：空格键 Space"
+          >
+            {replayPlaying ? '⏸ 暂停' : '▶ 播放'}
+          </button>
+
+          <button
+            type="button"
+            className="pro-replay-chip mono"
+            disabled={replayLoading || !replayTotal || replayEnded}
+            onClick={() => {
+              setReplayPlaying(false);
+              setReplayIdx((p) => Math.min(replayTotal - 1, p + 1));
+            }}
+            title="快捷键：右方向键 →"
+          >
+            +1根
+          </button>
+          <button
+            type="button"
+            className="pro-replay-chip mono"
+            disabled={replayLoading || !replayTotal || replayEnded}
+            onClick={() => {
+              setReplayPlaying(false);
+              setReplayIdx((p) => Math.min(replayTotal - 1, p + 5));
+            }}
+          >
+            +5根
+          </button>
+
+          <div className="pro-replay-speeds" role="group" aria-label="播放倍速">
+            {([1, 2, 5] as const).map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                className={`pro-replay-speed-btn mono ${replaySpeed === sp ? 'active' : ''}`}
+                onClick={() => setReplaySpeed(sp)}
+              >
+                {sp}x
+              </button>
+            ))}
           </div>
 
-          {/* Virtual Paper Trading Scoreboard */}
-          <div className="pro-sim-board">
-            <div className="pro-sim-actions">
-              <button
-                type="button"
-                className="pro-sim-btn is-buy"
-                disabled={replayLoading || !replayTotal || replaySim.cash < 1}
-                onClick={() => handleSimBuy(1)}
-              >
-                全仓买
-              </button>
-              <button
-                type="button"
-                className="pro-sim-btn is-buy"
-                disabled={replayLoading || !replayTotal || replaySim.cash < 1}
-                onClick={() => handleSimBuy(0.5)}
-              >
-                半仓买
-              </button>
-              <button
-                type="button"
-                className="pro-sim-btn is-sell"
-                disabled={replayLoading || !replayTotal || replaySim.shares <= 1e-8}
-                onClick={() => handleSimSell(0.5)}
-              >
-                卖一半
-              </button>
-              <button
-                type="button"
-                className="pro-sim-btn is-sell"
-                disabled={replayLoading || !replayTotal || replaySim.shares <= 1e-8}
-                onClick={() => handleSimSell(1)}
-              >
-                清仓
-              </button>
-              <button
-                type="button"
-                className="pro-replay-chip"
-                disabled={replayLoading || !replayTotal}
-                onClick={() => {
-                  setReplaySim(makeEmptySim(replayIdx, replayCurBar?.close ?? null));
-                  setReplayStartIdx(replayIdx);
-                  onToast('模拟账户已重置为 ¥100,000');
-                }}
-              >
-                重置模拟
-              </button>
-              <span className="pro-sim-fee mono">
-                单边手续费 0.03%（不含印花税/T+1/100股整手约束 · {activePane.fqt === 2 ? '后复权' : activePane.fqt === 0 ? '不复权' : '前复权'}口径{form === 'ha' ? ' · 买卖标记锚定 HA 柱位，成交取真实收盘价' : ''}） · {replaySim.shares > 1e-8 ? `持仓中 (${replayCurBar && replayCurBar.close > 0 ? Math.min(100, (replaySim.shares * replayCurBar.close / Math.max(1, replayEquity)) * 100).toFixed(0) : '—'}%)` : '空仓'}
-              </span>
-            </div>
-
-            <div className="pro-sim-stats mono">
-              <div className="pro-sim-stat">
-                <span>总权益</span>
-                <strong>{fmtMoney(replayEquity)}</strong>
-              </div>
-              <div className="pro-sim-stat">
-                <span>累计收益</span>
-                <strong className={chgClass(replayReturnPct)}>{fmtPct(replayReturnPct, 2, true)}</strong>
-              </div>
-              <div className="pro-sim-stat">
-                <span>买入持有基准</span>
-                <strong className={replayBenchPct !== null ? chgClass(replayBenchPct) : ''}>
-                  {replayBenchPct !== null ? fmtPct(replayBenchPct, 2, true) : '—'}
-                </strong>
-              </div>
-              <div className="pro-sim-stat">
-                <span>最大回撤</span>
-                <strong className="down">{fmtPct(replaySim.maxDrawdown, 2)}</strong>
-              </div>
-              <div className="pro-sim-stat">
-                <span>平仓回合 / 胜率</span>
-                <strong>
-                  {replaySim.rounds} 回合 / {replayWinRate !== null ? `${(replayWinRate * 100).toFixed(0)}%` : '—'}
-                </strong>
-              </div>
-            </div>
-
-            {simWarn && <div className="pro-sim-warn">{simWarn}</div>}
-
-            {replaySim.trades.length > 0 && (
-              <div className="pro-sim-trades mono">
-                {replaySim.trades.slice(0, 8).map((tr, i) => (
-                  <span key={`${tr.idx}-${tr.side}-${i}`} className={`pro-sim-trade-chip ${tr.side === 'buy' ? 'is-buy' : 'is-sell'}`}>
-                    {tr.side === 'buy' ? '买' : '卖'} {tr.price.toFixed(replayDecimals)}
-                    {!replayBlindMask && ` (${tr.date.slice(2)})`}
-                    {tr.pnl !== undefined && ` ${tr.pnl >= 0 ? '+' : ''}${tr.pnl.toFixed(0)}`}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {showReplaySummary && (
-              <div className="pro-replay-summary">
-                <strong>
-                  复盘揭晓：{activeQuote?.name || activePane.target.name}（{activePane.target.code}）
-                </strong>
-                <span className="mono">
-                  区间：{replayStartBar ? String(replayStartBar.time).slice(0, 10) : '—'} ~ {replayCurBar ? String(replayCurBar.time).slice(0, 10) : '—'}
-                </span>
-                <p>{replayReviewText}</p>
-              </div>
-            )}
+          <div className="pro-replay-slider-wrap">
+            <input
+              type="range"
+              className="pro-replay-slider"
+              min={replaySim.trades.length ? replayIdx : replayBlindMask ? replayStartIdx : 0}
+              title="交易后仅可向前播放，回退请先重置模拟"
+              max={Math.max(0, replayTotal - 1)}
+              value={Math.min(replayIdx, Math.max(0, replayTotal - 1))}
+              disabled={replayLoading || replayTotal <= 1}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if ((replaySim.trades.length && next < replayIdx) || (replayBlindMask && next < replayStartIdx)) return;
+                setReplayPlaying(false);
+                if (next < replayIdx) {
+                  jumpReplayToIndex(next, { keepReveal: true });
+                  return;
+                }
+                setReplayIdx(next);
+                if (!replayBlindMask && fullReplayBarsRef.current[next]) {
+                  setReplayDateInput(String(fullReplayBarsRef.current[next].time).slice(0, 10));
+                }
+              }}
+            />
+            <span className="pro-replay-pos mono">
+              {replayLoading
+                ? '加载中…'
+                : replayError
+                ? '加载失败'
+                : replayBlindMask
+                ? `${replayIdx - replayStartIdx + 1}步`
+                : `${replayIdx + 1}/${replayTotal}${replayCurBar ? ` · ${String(replayCurBar.time).slice(0, 10)}` : ''}`}
+            </span>
           </div>
+
+          <button
+            type="button"
+            className="pro-replay-chip is-exit"
+            onClick={toggleReplayMode}
+          >
+            退出回放
+          </button>
         </section>
       )}
 
@@ -2681,10 +2555,15 @@ export default function ProChartTab({
           ))}
         </div>
 
-        {/* Right Panel: SMC Plain Interpretation + Watchlist */}
+        {/* Right Panel: Replay Practice / SMC Plain Interpretation / Masters / Watchlist */}
         {sideOpen && !pure && (
-          <aside className="pro-side-panel">
+          <aside className="pro-side-panel pro-side">
             <div className="pro-side-tabs">
+              {replayOpen && (
+                <button type="button" className={sideTab === 'replay' ? 'active' : ''} onClick={() => setSideTab('replay')}>
+                  回测演练
+                </button>
+              )}
               <button type="button" className={sideTab === 'smc' ? 'active' : ''} onClick={() => setSideTab('smc')}>
                 SMC 解读
               </button>
@@ -2696,28 +2575,222 @@ export default function ProChartTab({
               </button>
             </div>
 
-            {replayBlindMask && sideTab !== 'smc' ? (
+            {replayBlindMask && sideTab !== 'smc' && sideTab !== 'replay' ? (
               <div className="pro-smc-panel pro-blind-shield">
                 <strong>盲测信息保护已开启</strong>
                 <p className="muted-sm">
                   为避免泄露真实标的、历史基本面或未来走势，盲测期间已屏蔽「大师会诊」与「自选列表」。
                 </p>
                 <p className="muted-sm">
-                  可切回「SMC 解读」查看仅基于当前可见 K 线实时计算的纯技术结构。
+                  可切回「回测演练」继续下单或「SMC 解读」查看仅基于当前可见 K 线实时计算的技术结构。
                 </p>
                 <button
                   type="button"
                   className="pro-btn is-gold"
-                  onClick={() => {
-                    setBlindRevealed(true);
-                    setReplayPlaying(false);
-                    if (window.location.hash === '#pro/blind') {
-                      window.location.hash = `pro/${activePane.target.code}`;
-                    }
-                  }}
+                  onClick={revealBlindTest}
                 >
                   揭晓盲测答案
                 </button>
+              </div>
+            ) : sideTab === 'replay' && replayOpen ? (
+              <div className="pro-smc-panel pro-replay-side">
+                <div className="pro-smc-head">
+                  <strong>{replayBlindMask ? '神秘盲测标的' : activeQuote?.name || activePane.target.name}</strong>
+                  <span className="mono muted-sm">{replayBlindMask ? '••••••' : activePane.target.code}</span>
+                </div>
+
+                <div className="pro-replay-side-meta mono muted-sm">
+                  {replayLoading
+                    ? '正在加载上市至今全量历史 K 线…'
+                    : replayError
+                    ? replayError
+                    : replayBlindMask
+                    ? `已盲测 ${Math.max(0, replayIdx - replayStartIdx)} 步 · 起点与年份已遮罩`
+                    : `${String(fullReplayBarsRef.current[0]?.time || '').slice(0, 7)} ~ ${String(fullReplayBarsRef.current[replayTotal - 1]?.time || '').slice(0, 7)} · 共 ${replayTotal} 根`}
+                </div>
+
+                {/* Quick Start Jumps */}
+                <div className="pro-replay-side-jumps">
+                  {([1, 3, 5, 10] as const).map((y) => (
+                    <button
+                      key={y}
+                      type="button"
+                      className="pro-replay-chip"
+                      disabled={replayLoading || !replayTotal}
+                      onClick={() => jumpReplayByYears(y)}
+                    >
+                      {y}年前
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`pro-replay-chip is-blind-btn ${replayBlindMask ? 'active' : ''}`}
+                    disabled={replayLoading || !replayTotal}
+                    onClick={startBlindRandom}
+                  >
+                    盲测
+                  </button>
+                </div>
+
+                {/* Blind Test Reveal Section */}
+                {replayBlindMask && (
+                  <div className="pro-replay-side-blind">
+                    <span>零未来盲测进行中，名称、代码与年份已隐藏。</span>
+                    <button
+                      type="button"
+                      className="pro-replay-chip is-reveal-btn"
+                      onClick={revealBlindTest}
+                    >
+                      揭晓盲测
+                    </button>
+                  </div>
+                )}
+
+                {/* Order Execution Buttons */}
+                <div className="pro-replay-side-orders">
+                  <button
+                    type="button"
+                    className="pro-sim-btn is-buy"
+                    disabled={replayLoading || !replayTotal || replaySim.cash < 1}
+                    onClick={() => handleSimBuy(1)}
+                  >
+                    全仓买
+                  </button>
+                  <button
+                    type="button"
+                    className="pro-sim-btn is-buy"
+                    disabled={replayLoading || !replayTotal || replaySim.cash < 1}
+                    onClick={() => handleSimBuy(0.5)}
+                  >
+                    半仓买
+                  </button>
+                  <button
+                    type="button"
+                    className="pro-sim-btn is-sell"
+                    disabled={replayLoading || !replayTotal || replaySim.shares <= 1e-8}
+                    onClick={() => handleSimSell(0.5)}
+                  >
+                    卖一半
+                  </button>
+                  <button
+                    type="button"
+                    className="pro-sim-btn is-sell"
+                    disabled={replayLoading || !replayTotal || replaySim.shares <= 1e-8}
+                    onClick={() => handleSimSell(1)}
+                  >
+                    清仓卖
+                  </button>
+                </div>
+
+                <div className="pro-replay-side-reset-row mono">
+                  <span className="muted-sm">
+                    {replaySim.shares > 1e-8 ? `仓位 ${replayPosPct.toFixed(0)}%` : '当前空仓'}
+                    {' · '}
+                    {activePane.fqt === 2 ? '后复权' : activePane.fqt === 0 ? '不复权' : '前复权'}
+                  </span>
+                  <button
+                    type="button"
+                    className="pro-replay-chip"
+                    disabled={replayLoading || !replayTotal}
+                    onClick={() => {
+                      setReplaySim(makeEmptySim(replayIdx, replayCurBar?.close ?? null));
+                      setReplayStartIdx(replayIdx);
+                      onToast('模拟账户已重置为 ¥100,000');
+                    }}
+                  >
+                    重置模拟
+                  </button>
+                </div>
+
+                {simWarn && <div className="pro-sim-warn">{simWarn}</div>}
+
+                {/* Account Scorecard */}
+                <div className="pro-replay-side-stats mono">
+                  <div className="pro-sim-stat">
+                    <span>总权益</span>
+                    <strong>{fmtMoney(replayEquity)}</strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>总收益</span>
+                    <strong className={chgClass(replayReturnPct)}>{fmtPct(replayReturnPct, 2, true)}</strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>买入持有基准</span>
+                    <strong className={replayBenchPct !== null ? chgClass(replayBenchPct) : ''}>
+                      {replayBenchPct !== null ? fmtPct(replayBenchPct, 2, true) : '—'}
+                    </strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>最大回撤</span>
+                    <strong className="down">{fmtPct(replaySim.maxDrawdown, 2)}</strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>胜率 / 回合</span>
+                    <strong>
+                      {replayWinRate !== null ? `${(replayWinRate * 100).toFixed(0)}%` : '—'} / {replaySim.rounds}
+                    </strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>可用现金</span>
+                    <strong>{fmtMoney(replaySim.cash)}</strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>持仓均价</span>
+                    <strong>{replaySim.shares > 1e-8 && replaySim.avgCost > 0 ? replaySim.avgCost.toFixed(replayDecimals) : '—'}</strong>
+                  </div>
+                  <div className="pro-sim-stat">
+                    <span>浮盈亏</span>
+                    <strong className={replayFloatPct !== null ? chgClass(replayFloatPct) : ''}>
+                      {replayFloatPct !== null
+                        ? `${replayFloatPnl >= 0 ? '+' : ''}${Math.round(replayFloatPnl)} (${fmtPct(replayFloatPct, 1, true)})`
+                        : '—'}
+                    </strong>
+                  </div>
+                </div>
+
+                <p className="pro-sim-fee mono">
+                  单边手续费 0.03%（不含印花税/T+1/100股整手约束{form === 'ha' ? ' · HA 标记成交取真实收盘价' : ''}）
+                </p>
+
+                {showReplaySummary && (
+                  <div className="pro-replay-summary">
+                    <strong>
+                      复盘揭晓：{activeQuote?.name || activePane.target.name}（{activePane.target.code}）
+                    </strong>
+                    <span className="mono">
+                      区间：{replayStartBar ? String(replayStartBar.time).slice(0, 10) : '—'} ~ {replayCurBar ? String(replayCurBar.time).slice(0, 10) : '—'}
+                    </span>
+                    <p>{replayReviewText}</p>
+                  </div>
+                )}
+
+                {/* Scrollable Trade Execution Log */}
+                <div className="pro-replay-side-trades">
+                  <div className="pro-replay-side-trades-head">
+                    <strong>成交流水</strong>
+                    <span className="mono muted-sm">{replaySim.trades.length} 笔</span>
+                  </div>
+                  {replaySim.trades.length === 0 ? (
+                    <div className="muted-sm">暂无成交记录，推进 K 线后点击上方按钮演练。</div>
+                  ) : (
+                    <div className="pro-replay-trade-list mono">
+                      {replaySim.trades.map((tr, i) => (
+                        <div key={`${tr.idx}-${tr.side}-${i}`} className={`pro-replay-trade-row ${tr.side === 'buy' ? 'is-buy' : 'is-sell'}`}>
+                          <span className="pro-trade-side">{tr.side === 'buy' ? '买' : '卖'}</span>
+                          <span className="pro-trade-px">{tr.price.toFixed(replayDecimals)}</span>
+                          <span className="pro-trade-date muted-sm">
+                            {replayBlindMask ? `第${tr.idx - replayStartIdx + 1}步` : tr.date.slice(2)}
+                          </span>
+                          <span className={`pro-trade-pnl ${tr.pnl !== undefined ? chgClass(tr.pnl) : ''}`}>
+                            {tr.pnl !== undefined
+                              ? `${tr.pnl >= 0 ? '+' : ''}${tr.pnl.toFixed(0)}${tr.pnlPct !== undefined ? ` (${tr.pnlPct >= 0 ? '+' : ''}${(tr.pnlPct * 100).toFixed(1)}%)` : ''}`
+                              : `¥${Math.round(tr.amount)}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             ) : sideTab === 'masters' ? (
               <div className="pro-smc-panel pro-masters-panel">

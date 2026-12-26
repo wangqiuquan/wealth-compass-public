@@ -261,11 +261,11 @@ export function ManualClipModal({ open, topics, onClose, onSave, source }: Props
     const item: NewsItem = {
       id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       title: cleanTitle,
-      title_zh: hasCjk ? cleanTitle : undefined,
+      title_zh: undefined,
       summary: summaryPreview,
-      summary_zh: hasCjk ? summaryPreview : undefined,
+      summary_zh: undefined,
       body_excerpt: finalBody,
-      body_excerpt_zh: hasCjk ? finalBody : undefined,
+      body_excerpt_zh: undefined,
       url: safeUrl,
       author: author.trim() || `${platformMeta.tag}剪藏`,
       source_name: platformMeta.sourceName,
@@ -278,7 +278,7 @@ export function ManualClipModal({ open, topics, onClose, onSave, source }: Props
       published_date: pubDate,
       quality_score: 90,
       takeaways: takeaway ? [takeaway] : [],
-      takeaways_zh: hasCjk && takeaway ? [takeaway] : undefined,
+      takeaways_zh: undefined,
       engagement:
         likes || retweets || replies
           ? { likes, retweets, replies }

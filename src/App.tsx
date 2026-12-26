@@ -22,6 +22,9 @@ const GlobalMarketsTab = lazy(() =>
 const CompaniesTab = lazy(() =>
   import('./components/CompaniesTab').then((m) => ({ default: m.CompaniesTab })),
 );
+const FinancialReaderRoom = lazy(() =>
+  import('./components/FinancialReaderRoom').then((m) => ({ default: m.FinancialReaderRoom })),
+);
 const BooksTab = lazy(() =>
   import('./components/BooksTab').then((m) => ({ default: m.BooksTab })),
 );
@@ -32,7 +35,7 @@ const ReaderDrawer = lazy(() =>
   import('./components/ReaderDrawer').then((m) => ({ default: m.ReaderDrawer })),
 );
 
-export type TabKey = 'overview' | 'chart' | 'pro' | 'news' | 'markets' | 'stocks' | 'books' | 'tools';
+export type TabKey = 'overview' | 'chart' | 'pro' | 'news' | 'markets' | 'stocks' | 'report' | 'books' | 'tools';
 
 function parseHash(): { tab: TabKey; code?: string } {
   const raw = window.location.hash.replace('#', '');
@@ -40,6 +43,7 @@ function parseHash(): { tab: TabKey; code?: string } {
   const h = head.toLowerCase();
   if (h === 'chart') return { tab: 'chart', code: param && /^\d{6}$/.test(param) ? param : undefined };
   if (h === 'pro') return { tab: 'pro', code: param && /^\d{6}$/.test(param) ? param : undefined };
+  if (h === 'report') return { tab: 'report', code: param && /^\d{5,6}$/.test(param) ? param : undefined };
   if (h === 'news' || h === 'markets' || h === 'stocks' || h === 'books' || h === 'tools') return { tab: h };
   if (h === 'academy') return { tab: 'tools' };
   return { tab: 'overview' };
@@ -52,6 +56,7 @@ const NAV_ITEMS: { key: TabKey; label: string; short: string }[] = [
   { key: 'news', label: '全网精选', short: '精选' },
   { key: 'markets', label: '温度与行情', short: '行情' },
   { key: 'stocks', label: '公司与价值', short: '公司' },
+  { key: 'report', label: '财报讲读', short: '财报' },
   { key: 'books', label: '书单与课程', short: '书单' },
   { key: 'tools', label: '工具与学院', short: '工具' },
 ];
@@ -103,10 +108,21 @@ const emptyNews: NewsSnapshot = {
 export default function App() {
   const [tab, setTab] = useState<TabKey>(() => parseHash().tab);
   const [chartTarget, setChartTarget] = useState<WatchItem | null>(() => {
-    const code = parseHash().code;
-    if (!code) return null;
-    const { exch, secid } = inferSecid(code);
-    return { code, name: code, secid, exch, isEtf: inferIsEtf(code) };
+    const parsed = parseHash();
+    if ((parsed.tab === 'chart' || parsed.tab === 'pro') && parsed.code && /^\d{6}$/.test(parsed.code)) {
+      const { exch, secid } = inferSecid(parsed.code);
+      return { code: parsed.code, name: parsed.code, secid, exch, isEtf: inferIsEtf(parsed.code) };
+    }
+    return null;
+  });
+  const [reportTarget, setReportTarget] = useState<{ code: string; exch: 'SH' | 'SZ' | 'HK'; name?: string } | null>(() => {
+    const parsed = parseHash();
+    if (parsed.tab === 'report' && parsed.code) {
+      if (/^\d{5}$/.test(parsed.code)) return { code: parsed.code, exch: 'HK', name: parsed.code };
+      const { exch } = inferSecid(parsed.code);
+      return { code: parsed.code, exch, name: parsed.code };
+    }
+    return null;
   });
   const [retry,setRetry] = useState(0);
   const {snapshot:market,failed:globalError} = useSnapshot<GlobalSnapshot>('global',retry);
@@ -168,6 +184,15 @@ export default function App() {
           const { exch, secid } = inferSecid(nextCode);
           return { code: nextCode, name: nextCode, secid, exch, isEtf: inferIsEtf(nextCode) };
         });
+      }
+      if (parsed.tab === 'report' && parsed.code) {
+        const nextCode = parsed.code;
+        if (/^\d{5}$/.test(nextCode)) {
+          setReportTarget({ code: nextCode, exch: 'HK', name: nextCode });
+        } else {
+          const { exch } = inferSecid(nextCode);
+          setReportTarget({ code: nextCode, exch, name: nextCode });
+        }
       }
     };
     window.addEventListener('hashchange', onHash);
@@ -291,6 +316,18 @@ export default function App() {
     setChartTarget(item);
     setTab('pro');
     window.location.hash = `pro/${item.code}`;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openInReport = (item: WatchItem) => {
+    const isHk = /^\d{5}$/.test(item.code) || item.secid.startsWith('116.');
+    setReportTarget({
+      code: item.code,
+      exch: isHk ? 'HK' : item.exch,
+      name: item.name,
+    });
+    setTab('report');
+    window.location.hash = `report/${item.code}`;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -449,6 +486,7 @@ export default function App() {
                 onChangeMasterStyle={setMasterStyle}
                 onJump={switchTab}
                 onOpenProChart={openInProChart}
+                onOpenReport={openInReport}
                 onToast={showToast}
               />
             )}
@@ -501,6 +539,20 @@ export default function App() {
                 onToggleFavStock={toggleFavStock}
                 onOpenChart={openInChart}
                 onOpenProChart={openInProChart}
+                onOpenReport={openInReport}
+              />
+            )}
+            {tab === 'report' && (
+              <FinancialReaderRoom
+                initialTarget={reportTarget}
+                globalSnap={globalSnap}
+                onOpenChart={openInChart}
+                onOpenProChart={openInProChart}
+                onOpenStocks={() => switchTab('stocks')}
+                onSelectTarget={(next) => {
+                  setReportTarget(next);
+                  window.location.hash = `report/${next.code}`;
+                }}
               />
             )}
             {tab === 'books' && (
