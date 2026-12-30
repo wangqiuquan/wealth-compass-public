@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import json
+import time
 import httpx
 
 PUB_ROOT = Path('public/data/research')
@@ -13,6 +14,24 @@ NOW = datetime.now(TZ)
 TODAY = NOW.date().isoformat()
 POST_CLOSE = NOW.strftime('%H:%M') >= '16:15'
 INDICES = {'000300.SH', '399006.SZ', '000015.SH', 'HSI.HK'}
+DEFAULT_HEADERS = {
+    'User-Agent': (
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+        'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    ),
+}
+
+
+def _get_retry(client, url, attempts=2):
+    last_exc = None
+    for i in range(max(1, attempts)):
+        try:
+            return client.get(url).raise_for_status()
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if i + 1 < attempts:
+                time.sleep(0.5)
+    raise last_exc
 
 
 def is_cache_final(path, prev):
@@ -46,13 +65,13 @@ def history(client, key):
             end = min(f'{year}-12-31', TODAY)
             if is_hk and not is_index:
                 url = f"https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get?param={sym},day,{start},{end},640,hfq"
-                response = client.get(url).raise_for_status().json()['data'].get(sym, {})
+                response = _get_retry(client, url).json()['data'].get(sym, {})
                 rows = response.get('hfqday') or response.get('qfqday') or response.get('day') or []
             else:
                 fq = 'hfq' if adjusted else ''
                 field = 'hfqday' if adjusted else 'day'
                 url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,{start},{end},640,{fq}"
-                response = client.get(url).raise_for_status().json()['data'].get(sym, {})
+                response = _get_retry(client, url).json()['data'].get(sym, {})
                 rows = response.get(field) or []
             for row in rows:
                 if row[0] > TODAY:
@@ -89,7 +108,7 @@ if __name__ == '__main__':
             data = json.loads(file.read_text(encoding='utf8'))
             universe.update(data.get('closing', {}))
             universe.update(e['id'] for e in data.get('events', []) if e.get('event') == 'enter')
-    with httpx.Client(timeout=12) as client, ThreadPoolExecutor(4) as pool:
+    with httpx.Client(timeout=15, headers=DEFAULT_HEADERS) as client, ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda key: history(client, key), sorted(universe)))
     ok_count = sum(1 for _, ok, _ in results if ok)
     failures = [{'id': k, 'error': err} for k, ok, err in results if not ok]

@@ -30,8 +30,9 @@ if(!fresh.size) { console.log('No current market. Keep last dated observation.')
 const universe=raw.rows.filter(r=>fresh.has(r.id.split('.')[1]));
 const groups=new Map();
 for (const x of universe) {
-  for(const group of [x.sector,'A股']) {
-    if(group==='A股'&&x.id.endsWith('.HK'))continue;
+  const hk=x.id.endsWith('.HK');
+  for(const group of new Set([x.sector, hk?'港股通':'A股'])) {
+    if(!group)continue;
     if(!groups.has(group))groups.set(group,[]);
     groups.get(group).push(x.pe);
   }
@@ -39,8 +40,8 @@ for (const x of universe) {
 for(const values of groups.values())values.sort((a,b)=>a-b);
 for(const x of universe){
   const hk=x.id.endsWith('.HK');
-  const group=groups.get(x.sector).length>=15?x.sector:hk?'港股通':'A股';
-  const values=groups.get(group);
+  const group=(groups.get(x.sector)?.length??0)>=15?x.sector:hk?'港股通':'A股';
+  const values=groups.get(group)??[];
   x.rank=values.length>=15?+(values.filter(v=>v<x.pe).length/values.length).toFixed(4):null;
   x.rankType=group+'横向 PE';
   if(!hk)x.cycle=global.thermometer.temperature;
@@ -69,8 +70,8 @@ for(const style of styles){
       x.selected=true;
       sectors.set(x.sector,count+1);
       const {d,...rest}=x;
-      const vals=groups.get(x.rankType.replace('横向 PE',''));
-      picks.push({...rest,peGrid:Array.from({length:101},(_,i)=>vals[Math.floor(i*(vals.length-1)/100)])});
+      const vals=groups.get(x.rankType.replace('横向 PE',''))??[];
+      picks.push({...rest,peGrid:vals.length?Array.from({length:101},(_,i)=>vals[Math.floor(i*(vals.length-1)/100)]):[]});
     }
   }
   // Permit one after-close baseline on the first run of a day. Do not backdate to the close.

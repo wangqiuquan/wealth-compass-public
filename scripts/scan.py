@@ -2,6 +2,7 @@
 import io
 import json
 import math
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -11,10 +12,169 @@ from openpyxl import load_workbook
 
 TZ = timezone(timedelta(hours=8))
 OUT = Path("node_modules/.cache/market.json")
+HK_CONNECT_CACHE = Path("data/research-archive/hk-connect-ids.json")
+GLOBAL_SNAPSHOT = Path("public/data/global-snapshot.json")
 ZZ = "https://api.zizizaizai.com/v3"
 DC = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 HK = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
 CONNECT = "https://www.szse.cn/api/report/ShowReport?SHOWTYPE=xlsx&CATALOGID=SGT_GGTBDQD"
+EM_GGT_URLS = (
+    "https://push2delay.eastmoney.com/api/qt/clist/get",
+    "https://push2.eastmoney.com/api/qt/clist/get",
+)
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
+
+
+def _get_retry(client, url, *, params=None, headers=None, attempts=3, timeout=None):
+    """GET with short exponential backoff on transient httpx errors."""
+    last_exc = None
+    for i in range(max(1, attempts)):
+        try:
+            kwargs = {}
+            if params is not None:
+                kwargs["params"] = params
+            if headers is not None:
+                kwargs["headers"] = headers
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+            return client.get(url, **kwargs).raise_for_status()
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if i + 1 < attempts:
+                time.sleep(0.6 * (2 ** i))
+    raise last_exc
+
+
+def _write_hk_connect_cache(ids, day, source):
+    """Atomically persist the latest valid HK Connect code list as a fallback cache."""
+    HK_CONNECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "updated_at": day,
+        "source": source,
+        "count": len(ids),
+        "ids": sorted(set(ids)),
+    }
+    tmp = HK_CONNECT_CACHE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+    tmp.replace(HK_CONNECT_CACHE)
+
+
+def _load_hk_connect_cache():
+    """Load persisted HK Connect code list if present and valid (>= 300 codes)."""
+    if not HK_CONNECT_CACHE.exists():
+        return [], None
+    try:
+        data = json.loads(HK_CONNECT_CACHE.read_text(encoding="utf8"))
+        ids = sorted({
+            str(x).strip().upper()
+            for x in (data.get("ids") or [])
+            if isinstance(x, str) and x.strip().upper().endswith(".HK")
+        })
+        if len(ids) >= 300:
+            return ids, data.get("updated_at") or "unknown"
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return [], None
+
+
+def _fetch_hk_ids_eastmoney(client, base_url):
+    """Fetch Southbound HK Connect list from Eastmoney clist with Connection: close."""
+    ids = set()
+    headers = {**DEFAULT_HEADERS, "Connection": "close"}
+    for pn in range(1, 13):
+        params = {
+            "pn": pn,
+            "pz": 100,
+            "po": 1,
+            "np": 1,
+            "fltt": 2,
+            "invt": 2,
+            "fid": "f12",
+            "fs": "b:DLMK0144,b:DLMK0146",
+            "fields": "f12",
+        }
+        resp = _get_retry(client, base_url, params=params, headers=headers, attempts=2, timeout=12)
+        diff = ((resp.json().get("data") or {}).get("diff") or [])
+        for row in diff:
+            code = str((row or {}).get("f12") or "").strip()
+            if code.isdigit():
+                ids.add(code.zfill(5) + ".HK")
+        if len(diff) < 100:
+            break
+        time.sleep(0.08)
+    return sorted(ids)
+
+
+def _fetch_hk_ids_szse(client):
+    """Fetch Southbound HK Connect Excel from SZSE (works reliably inside mainland China)."""
+    resp = _get_retry(client, CONNECT, headers=DEFAULT_HEADERS, attempts=2, timeout=12)
+    book = load_workbook(io.BytesIO(resp.content))
+    return sorted({
+        str(r[0]).zfill(5) + ".HK"
+        for r in list(book.active.values)[1:]
+        if r[0] and str(r[0]).isdigit()
+    })
+
+
+def _fetch_hk_ids_global_fallback():
+    """Last-resort minimal HK list from global-snapshot.json so A-share scan keeps running."""
+    ids = {"00700.HK"}
+    if GLOBAL_SNAPSHOT.exists():
+        try:
+            snap = json.loads(GLOBAL_SNAPSHOT.read_text(encoding="utf8"))
+            for s in snap.get("stocks") or []:
+                if s.get("exch") == "HK" and str(s.get("code") or "").isdigit():
+                    ids.add(str(s["code"]).zfill(5) + ".HK")
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return sorted(ids)
+
+
+def fetch_hk_connect_ids(client, day):
+    """Fetch HK Connect eligible stocks with multi-source fallback and persistent cache."""
+    # Source 1: Eastmoney Southbound list (push2delay then push2)
+    for url in EM_GGT_URLS:
+        host = url.split("/")[2]
+        try:
+            ids = _fetch_hk_ids_eastmoney(client, url)
+            if len(ids) >= 300:
+                _write_hk_connect_cache(ids, day, f"eastmoney:{host}")
+                return ids, f"eastmoney:{host}"
+            print(f"HK Connect warning ({host}): incomplete list ({len(ids)})")
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            print(f"HK Connect warning ({host}): {type(exc).__name__}: {exc}")
+
+    # Source 2: SZSE official Excel (often resets TLS from overseas GitHub runners)
+    try:
+        ids = _fetch_hk_ids_szse(client)
+        if len(ids) >= 300:
+            _write_hk_connect_cache(ids, day, "szse")
+            return ids, "szse"
+        print(f"HK Connect warning (szse): incomplete list ({len(ids)})")
+    except Exception as exc:
+        print(f"HK Connect warning (szse): {type(exc).__name__}: {exc}")
+
+    # Source 3: Committed repository cache
+    cached_ids, cached_at = _load_hk_connect_cache()
+    if len(cached_ids) >= 300:
+        print(
+            f"WARNING: Live HK Connect directory unavailable; "
+            f"using cached list ({len(cached_ids)} stocks, updated {cached_at})."
+        )
+        return cached_ids, f"cache:{cached_at}"
+
+    # Final degradation: minimal curated HK list so A-share scanning is never blocked
+    minimal_ids = _fetch_hk_ids_global_fallback()
+    print(
+        f"WARNING: All HK Connect sources and cache unavailable; "
+        f"degrading to {len(minimal_ids)} curated HK stocks."
+    )
+    return minimal_ids, "degraded_minimal"
 
 
 def number(x, div=1):
@@ -36,10 +196,10 @@ def hk_profiles(client):
         sortTypes=1,
     )
     try:
-        first = client.get(HK, params={**params, "pageNumber": 1}).raise_for_status().json().get("result") or {}
+        first = _get_retry(client, HK, params={**params, "pageNumber": 1}).json().get("result") or {}
         pages = min(first.get("pages", 0), 12)
         for n in range(1, pages + 1):
-            res = first if n == 1 else (client.get(HK, params={**params, "pageNumber": n}).raise_for_status().json().get("result") or {})
+            res = first if n == 1 else (_get_retry(client, HK, params={**params, "pageNumber": n}).json().get("result") or {})
             for r in res.get("data") or []:
                 code = str(r.get("SECURITY_CODE") or "").zfill(5)
                 if not code or code == "00000":
@@ -89,9 +249,9 @@ def ashare_debt_ratios(client, day, periods):
             sortTypes=-1,
         )
         try:
-            first = client.get(DC, params={**params, "pageNumber": 1}).raise_for_status().json().get("result") or {}
+            first = _get_retry(client, DC, params={**params, "pageNumber": 1}).json().get("result") or {}
             for n in range(1, first.get("pages", 0) + 1):
-                res = first if n == 1 else (client.get(DC, params={**params, "pageNumber": n}).raise_for_status().json().get("result") or {})
+                res = first if n == 1 else (_get_retry(client, DC, params={**params, "pageNumber": n}).json().get("result") or {})
                 for r in res.get("data") or []:
                     key = r.get("SECUCODE")
                     if not key or key in out:
@@ -123,7 +283,7 @@ def statements(client, day, hk, hk_meta=None):
         params = dict(reportName="RPT_HKF10_FN_MAININDICATOR" if hk else "RPT_LICO_FN_CPD",columns=cols,
                       filter=f"({date_field}='{period}')",pageSize=500,sortColumns="SECURITY_CODE" if hk else "SECUCODE",sortTypes=-1)
         def page(n):
-            result=client.get(HK if hk else DC,params={**params,"pageNumber":n}).raise_for_status().json()
+            result=_get_retry(client, HK if hk else DC,params={**params,"pageNumber":n}).json()
             if result.get("result") is None and result.get("code") not in (0,9201):
                 raise ValueError(str(result)[:150])
             return result.get("result") or {}
@@ -163,7 +323,7 @@ def qt(client, ids):
         batch=ids[i:i+60]
         syms=','.join(s.split('.')[1].lower()+s.split('.')[0] for s in batch)
         try:
-            raw=client.get("https://qt.gtimg.cn/q="+syms).raise_for_status().content.decode("gb18030","replace")
+            raw=_get_retry(client, "https://qt.gtimg.cn/q="+syms).content.decode("gb18030","replace")
         except httpx.HTTPError:
             continue
         for line in raw.splitlines():
@@ -214,7 +374,7 @@ def collect(client, now):
     day=now.date().isoformat()
     anchors=qt(client,["600519.SH","000001.SZ","920001.BJ","00700.HK","510300.SH","159915.SZ","510880.SH"])
     dates={k[-2:]:v["stamp"][:8] for k,v in anchors.items() if len(v["stamp"])>=8}
-    data=client.get(ZZ+"/market/kline/realtime",params={"ts_code":"6*.SH,0*.SZ,3*.SZ,9*.BJ","format":"compact"}).raise_for_status().json()["data"]
+    data=_get_retry(client, ZZ+"/market/kline/realtime",params={"ts_code":"6*.SH,0*.SZ,3*.SZ,9*.BJ","format":"compact"}).json()["data"]
     rows={}
     for vals in data["rows"]:
         r=dict(zip(data["columns"],vals))
@@ -230,9 +390,7 @@ def collect(client, now):
     with ThreadPoolExecutor(max_workers=4) as ex:
         hk_meta_f = ex.submit(hk_profiles, client)
         a=ex.submit(statements,client,day,False)
-        book=load_workbook(io.BytesIO(client.get(CONNECT).raise_for_status().content))
-        hkids=[str(r[0]).zfill(5)+".HK" for r in list(book.active.values)[1:] if r[0] and str(r[0]).isdigit()]
-        if len(hkids)<300: raise ValueError("incomplete HK directory")
+        hkids, hk_source = fetch_hk_connect_ids(client, day)
         rows.update(qt(client,hkids))
         hk_meta = hk_meta_f.result()
         h=statements(client,day,True,hk_meta)
@@ -272,11 +430,11 @@ def collect(client, now):
         else:
             stats["screened"]+=1
             valid.append({**item,**fin[key]})
-    return dict(at=now.isoformat(timespec="seconds"),markets=count,rows=valid,anchors=anchors,ineligible=ineligible,zzFresh=zz_fresh)
+    return dict(at=now.isoformat(timespec="seconds"),markets=count,rows=valid,anchors=anchors,ineligible=ineligible,zzFresh=zz_fresh,hkListSource=hk_source)
 
 
 if __name__=="__main__":
-    with httpx.Client(timeout=22,follow_redirects=True) as client:
+    with httpx.Client(timeout=22,follow_redirects=True,headers=DEFAULT_HEADERS) as client:
         data=collect(client,datetime.now(TZ))
     print(data["markets"])
     OUT.parent.mkdir(exist_ok=True,parents=True)
